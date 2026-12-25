@@ -1,15 +1,16 @@
 """Interface Gradio. Lancer : python app.py"""
-import time
+import json
 
 import cv2
 import gradio as gr
-import numpy as np
-from fastapi import Request, Response
 
-from detection import detecter_points, detecteur_image
-from maquillage import LOOKS, conseiller_teinte, maquiller, zoom_visage
+from detection import URL_MODELE, detecter_points, detecteur_image
+from maquillage import (BOUT_DU_NEZ, EPAISSEUR, FARD_DROIT, FARD_GAUCHE, FORCE_LUMINOSITE, JOUES,
+                        LEVRES_EXTERIEUR, LEVRES_INTERIEUR, LIGNES, LOOKS, MASQUE_HEROS, OEIL_DROIT,
+                        OEIL_GAUCHE, PAUPIERE_DROITE, PAUPIERE_GAUCHE, conseiller_teinte, maquiller,
+                        zoom_visage)
 from segmentation import proteger_cheveux, segmenter
-from suivi import SuiviVisage, maquiller_video
+from suivi import maquiller_video
 
 
 def preparer_look(nom, force):
@@ -46,36 +47,6 @@ def traiter_video(chemin, nom, force):
     return sortie, (f"{stats['images']} images · visage suivi dans {stats['visages (%)']:.0f} % "
                     f"des images · {stats['images/seconde']:.0f} images/seconde")
 
-SUIVIS = {}  # un suivi par visiteur, pour ne pas mélanger deux visages
-
-
-def maquiller_direct(octets, visiteur, nom, force):
-    """Caméra : reçoit une image JPEG, renvoie l'image maquillée en JPEG."""
-    image = cv2.imdecode(np.frombuffer(octets, np.uint8), cv2.IMREAD_COLOR)
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-    if visiteur not in SUIVIS:
-        if len(SUIVIS) >= 20:  # on libère la mémoire des anciens visiteurs
-            SUIVIS.clear()
-        SUIVIS[visiteur] = SuiviVisage()
-
-    points = SUIVIS[visiteur].suivre(image, int(time.time() * 1000))
-    if points is not None:
-        image = maquiller(image, points, preparer_look(nom, force))
-
-    image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
-    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
-
-
-def brancher_camera(serveur):
-    """Ajoute l'adresse /direct, appelée par la page pour chaque image de la caméra."""
-    @serveur.post("/direct")
-    async def direct(requete: Request):
-        p = requete.query_params
-        resultat = maquiller_direct(await requete.body(), p["visiteur"], p["look"],
-                                    float(p["force"]))
-        return Response(resultat, media_type="image/jpeg")
-
 
 # Portrait créé par une IA (StyleGAN), domaine public
 image_test = cv2.cvtColor(cv2.imread("../images/visage_test.jpg"), cv2.COLOR_BGR2RGB)
@@ -108,14 +79,17 @@ CSS = """
     border-radius: 0; text-align: center; color: white; background: rgba(0, 0, 0, 0.55);}
 .direct {text-align: center;}
 .direct video {position: absolute; width: 1px; height: 1px; opacity: 0;}
-.direct canvas {display: block; margin: auto; width: 100%; max-width: 640px; border-radius: 16px; background: #1c1917;
-    transform: scaleX(-1);}
+.direct canvas {display: block; margin: auto; width: 100%; max-width: 640px;
+    border-radius: 16px; background: #1c1917; transform: scaleX(-1);}
 .direct button {display: block; margin: 16px auto 8px; padding: 12px 28px; border-radius: 999px;
     background: #f43f5e; color: white; font-weight: 600; cursor: pointer;}
 .direct p {opacity: 0.7;}
 footer {display: none !important;}
 @media (max-width: 640px) {
-    #galerie .grid-container {grid-template-columns: repeat(3, 1fr) !important;}
+    .gradio-container main {padding: 0 !important;}
+    #galerie .grid-container {grid-template-columns: repeat(3, minmax(0, 1fr)) !important;}
+    #galerie .grid-container button {width: 100% !important; min-width: 0 !important;}
+    #galerie .caption-label {font-size: 0.75rem !important; padding: 4px 0 !important;}
     .titre h1 {font-size: 1.5rem;}
     .paire {flex-direction: column;}
 }
@@ -131,79 +105,213 @@ def creer_vignette(nom):
 
 VIGNETTES = [creer_vignette(nom) for nom in LOOKS]
 
-# La page web a besoin d'un peu de JavaScript : Python ne peut pas lire la caméra du visiteur
+# Les formes de la partie 4, décrites pour la page web.
+# Tailles et flous sont des fractions de la distance entre les yeux.
+FORMES = {
+    "levres": {"pleins": [LEVRES_EXTERIEUR], "vides": [LEVRES_INTERIEUR], "flou": 0.02},
+    "fard": {"pleins": [FARD_DROIT, FARD_GAUCHE], "flou": 0.08},
+    "liner": {"lignes": [PAUPIERE_DROITE, PAUPIERE_GAUCHE], "epaisseur": 0.025, "flou": 0.008},
+    "blush": {"ronds": [[joue, 0.16, 0.16] for joue in JOUES], "flou": 0.20},
+    "masque_heros": {"pleins": [MASQUE_HEROS], "vides": [OEIL_DROIT, OEIL_GAUCHE], "flou": 0.015},
+    "nez": {"ronds": [[BOUT_DU_NEZ, 0.13, 0.09]], "flou": 0.015},
+}
+for zone in LIGNES:  # moustaches et bandes
+    FORMES[zone] = {"lignes": LIGNES[zone], "epaisseur": EPAISSEUR[zone], "flou": 0.015}
+
 HTML_CAMERA = """
 <div class="direct">
   <video autoplay muted playsinline></video>
   <canvas width="640" height="480"></canvas>
   <button>Démarrer la caméra</button>
-  <p>Votre image est traitée en direct et n'est pas enregistrée.</p>
+  <p>Votre image reste dans votre navigateur : elle n'est jamais envoyée.</p>
 </div>
 """
 
+# Le navigateur ne comprend pas Python : le direct est donc écrit en JavaScript.
+# Il reprend les mêmes étapes : points (3.2), filtre (5.1), masques (4.2), couleur (4.3).
 JS_CAMERA = """
-const video = element.querySelector('video');     // image brute, invisible
-const toile = element.querySelector('canvas');    // image maquillée, visible
+const {FORMES, LOOKS, FORCE_LUMINOSITE, MODELE} = DONNEES;
+const MEDIAPIPE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
+
+const video = element.querySelector('video');    // image brute, invisible
+const toile = element.querySelector('canvas');   // image maquillée, visible
 const bouton = element.querySelector('button');
 const infos = element.querySelector('p');
-const petite = document.createElement('canvas');  // image réduite envoyée au serveur
-const visiteur = Math.random().toString(36).slice(2);
-let minuteur = null, numero = 0, affiche = 0, enCours = 0, recues = 0, debutMesure = 0;
+const dessin = toile.getContext('2d', {willReadFrequently: true});
+const pochoir = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
 
-async function envoyerImage() {
-  if (enCours >= 3 || !video.videoWidth) return;  // 3 images en route au maximum
-  const n = ++numero;
-  const depart = performance.now();
-  enCours++;
-  try {
-    petite.width = 400;
-    petite.height = Math.round(400 * video.videoHeight / video.videoWidth);
-    petite.getContext('2d').drawImage(video, 0, 0, petite.width, petite.height);
-    const photo = await new Promise(ok => petite.toBlob(ok, 'image/jpeg', 0.6));
+let detecteur = null, processeur = '', actif = false, derniereImage = -1;
+let filtre = null;                               // mémoire du filtre One Euro
+let images = 0, debutMesure = 0;
 
-    const r = window.reglages || {look: 'Soirée', force: 1};
-    const adresse = `direct?visiteur=${visiteur}&look=${encodeURIComponent(r.look)}&force=${r.force}`;
-    const reponse = await fetch(adresse, {method: 'POST', body: photo});
-    const image = await createImageBitmap(await reponse.blob());
+// Étape 1 : charger MediaPipe, sur le GPU du visiteur si possible
+async function chargerDetecteur() {
+  const {FaceLandmarker, FilesetResolver} = await import(MEDIAPIPE + '/vision_bundle.mjs');
+  const fichiers = await FilesetResolver.forVisionTasks(MEDIAPIPE + '/wasm');
+  for (processeur of ['GPU', 'CPU']) {
+    try {
+      detecteur = await FaceLandmarker.createFromOptions(fichiers, {
+        baseOptions: {modelAssetPath: MODELE, delegate: processeur}, runningMode: 'VIDEO', numFaces: 1});
+      return;
+    } catch (erreur) { console.warn(processeur + ' indisponible', erreur); }
+  }
+  throw new Error('MediaPipe indisponible');
+}
 
-    if (minuteur && n > affiche) {  // on ignore une image arrivée en retard
-      affiche = n;
-      recues++;
-      toile.width = image.width;
-      toile.height = image.height;
-      toile.getContext('2d').drawImage(image, 0, 0);
-      const fps = 1000 * recues / (performance.now() - debutMesure);
-      infos.textContent = `${fps.toFixed(0)} images/seconde · délai ${(performance.now() - depart).toFixed(0)} ms`;
-      if (recues >= 30) { recues = 0; debutMesure = performance.now(); }
-    }
-  } catch (erreur) {
-    infos.textContent = 'Connexion interrompue, nouvel essai...';
-  } finally {
-    enCours--;
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const tailleVisage = points => distance(points[33], points[263]);
+
+// Étape 2 : stabiliser les points (filtre One Euro)
+function filtrer(points, temps) {
+  if (!filtre) {
+    filtre = {points, temps, vitesses: points.map(() => [0, 0])};
+    return points;
+  }
+  const dt = Math.max(temps - filtre.temps, 1) / 1000;
+  const alpha = coupure => { const c = 2 * Math.PI * coupure * dt; return c / (c + 1); };
+  const taille = tailleVisage(points), aVitesse = alpha(1);
+
+  const lisses = points.map((point, i) => {
+    const avant = filtre.points[i], v = filtre.vitesses[i];
+    for (const k of [0, 1])
+      v[k] = aVitesse * (point[k] - avant[k]) / dt + (1 - aVitesse) * v[k];
+    const a = alpha(1 + 100 * Math.hypot(v[0], v[1]) / taille);
+    return [a * point[0] + (1 - a) * avant[0], a * point[1] + (1 - a) * avant[1]];
+  });
+  filtre.points = lisses;
+  filtre.temps = temps;
+  return lisses;
+}
+
+// Étape 3 : dessiner le masque d'une zone (x0, y0 = coin du visage)
+function creerMasque(forme, points, x0, y0, largeur, hauteur) {
+  const taille = tailleVisage(points);
+  const tracer = indices => {
+    pochoir.beginPath();
+    for (const i of indices) pochoir.lineTo(points[i][0] - x0, points[i][1] - y0);
+  };
+  pochoir.canvas.width = largeur;                // change la taille et efface tout
+  pochoir.canvas.height = hauteur;
+  pochoir.filter = `blur(${0.3 * forme.flou * taille + 0.5}px)`;
+  pochoir.lineCap = pochoir.lineJoin = 'round';
+  pochoir.lineWidth = Math.max((forme.epaisseur || 0) * taille, 1);
+
+  for (const indices of forme.pleins || []) { tracer(indices); pochoir.fill(); }
+  for (const indices of forme.lignes || []) { tracer(indices); pochoir.stroke(); }
+  for (const [i, rx, ry] of forme.ronds || []) {
+    pochoir.beginPath();
+    pochoir.ellipse(points[i][0] - x0, points[i][1] - y0, rx * taille, ry * taille, 0, 0, 7);
+    pochoir.fill();
+  }
+  pochoir.globalCompositeOperation = 'destination-out';  // gomme : dents et yeux
+  for (const indices of forme.vides || []) { tracer(indices); pochoir.fill(); }
+  return pochoir.getImageData(0, 0, largeur, hauteur).data;
+}
+
+// Étape 4 : changer la couleur en gardant la texture de la peau
+const luminosite = (r, v, b) => 0.299 * r + 0.587 * v + 0.114 * b;
+
+function colorer(pixels, masque, couleur, intensite, forceLuminosite) {
+  const cible = [1, 3, 5].map(i => parseInt(couleur.slice(i, i + 2), 16));
+  const lumCible = luminosite(...cible);
+
+  let somme = 0, poids = 0;                      // luminosité moyenne de la zone
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (!masque[i + 3]) continue;
+    somme += masque[i + 3] * luminosite(pixels[i], pixels[i + 1], pixels[i + 2]);
+    poids += masque[i + 3];
+  }
+  if (!poids) return;
+  const decalage = (lumCible - somme / poids) * forceLuminosite;
+
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (!masque[i + 3]) continue;
+    const m = masque[i + 3] / 255 * intensite;
+    const lum = luminosite(pixels[i], pixels[i + 1], pixels[i + 2]);
+    for (let k = 0; k < 3; k++)
+      pixels[i + k] = lum + m * decalage + (1 - m) * (pixels[i + k] - lum) + m * (cible[k] - lumCible);
   }
 }
 
+function maquiller(points) {
+  const marge = 0.2 * tailleVisage(points);
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const x0 = Math.max(Math.floor(Math.min(...xs) - marge), 0);
+  const y0 = Math.max(Math.floor(Math.min(...ys) - marge), 0);
+  const largeur = Math.min(Math.ceil(Math.max(...xs) + marge), toile.width) - x0;
+  const hauteur = Math.min(Math.ceil(Math.max(...ys) + marge), toile.height) - y0;
+  if (largeur < 1 || hauteur < 1) return;        // visage sorti de l'image
+
+  const {look, force} = window.reglages || {look: 'Soirée', force: 1};
+  const visage = dessin.getImageData(x0, y0, largeur, hauteur);
+  for (const [zone, [couleur, intensite]] of Object.entries(LOOKS[look])) {
+    const masque = creerMasque(FORMES[zone], points, x0, y0, largeur, hauteur);
+    colorer(visage.data, masque, couleur, intensite * force, FORCE_LUMINOSITE[zone]);
+  }
+  dessin.putImageData(visage, x0, y0);
+}
+
+// Boucle : une exécution par image de la caméra
+function boucle() {
+  if (!actif) return;
+  requestAnimationFrame(boucle);
+  if (video.currentTime === derniereImage) return;  // pas de nouvelle image
+  derniereImage = video.currentTime;
+
+  toile.width = video.videoWidth;
+  toile.height = video.videoHeight;
+  dessin.drawImage(video, 0, 0);
+  const temps = performance.now();
+  const visage = detecteur.detectForVideo(video, temps).faceLandmarks[0];
+  if (visage) maquiller(filtrer(visage.map(p => [p.x * toile.width, p.y * toile.height]), temps));
+  else filtre = null;                            // visage perdu : on oublie sa position
+
+  images++;
+  if (temps - debutMesure > 1000) {              // affichage mis à jour chaque seconde
+    const fps = Math.round(1000 * images / (temps - debutMesure));
+    const calcul = Math.round(performance.now() - temps);
+    infos.textContent = visage ? `${fps} images/seconde · ${calcul} ms par image · ${processeur}`
+                               : 'Placez votre visage devant la caméra.';
+    images = 0;
+    debutMesure = temps;
+  }
+}
+
+function arreter() {
+  actif = false;
+  filtre = null;
+  if (video.srcObject) video.srcObject.getTracks().forEach(piste => piste.stop());
+  bouton.textContent = 'Démarrer la caméra';
+}
+
 bouton.onclick = async () => {
-  if (minuteur) {  // arrêter
-    clearInterval(minuteur);
-    minuteur = null;
-    video.srcObject.getTracks().forEach(piste => piste.stop());
-    bouton.textContent = 'Démarrer la caméra';
-    return;
-  }
+  if (actif) return arreter();
+  bouton.disabled = true;
   try {
+    infos.textContent = 'Préparation de la caméra...';
     video.srcObject = await navigator.mediaDevices.getUserMedia({video: {width: 640, height: 480}});
+    await video.play();
+    if (!detecteur) await chargerDetecteur();
+    actif = true;
+    images = 0;
+    debutMesure = performance.now();
+    bouton.textContent = 'Arrêter la caméra';
+    boucle();
   } catch (erreur) {
-    infos.textContent = 'Caméra refusée. Autorisez-la dans votre navigateur, puis réessayez.';
-    return;
+    console.error(erreur);
+    arreter();
+    infos.textContent = erreur.name === 'NotAllowedError'
+      ? 'Caméra refusée. Autorisez-la dans votre navigateur, puis réessayez.'
+      : 'La caméra ou MediaPipe est indisponible. Vérifiez votre connexion, puis réessayez.';
   }
-  await video.play();
-  bouton.textContent = 'Arrêter la caméra';
-  recues = 0;
-  debutMesure = performance.now();
-  minuteur = setInterval(envoyerImage, 40);  // au plus 25 images par seconde
+  bouton.disabled = false;
 };
 """
+
+# Python transmet ses réglages à la page : les looks ne sont écrits qu'une seule fois
+DONNEES = {"FORMES": FORMES, "LOOKS": LOOKS, "FORCE_LUMINOSITE": FORCE_LUMINOSITE,
+           "MODELE": URL_MODELE}
+JS_CAMERA = JS_CAMERA.replace("DONNEES", json.dumps(DONNEES))
 
 with gr.Blocks(title="Virtual Makeup Assistant") as application:
     gr.Markdown("# Quel look voulez-vous essayer ?\n"
@@ -244,6 +352,4 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
               js="(look, force) => { window.reglages = {look, force}; }")
 
 if __name__ == "__main__":
-    serveur, _, _ = application.launch(theme=THEME, css=CSS, prevent_thread_lock=True)
-    brancher_camera(serveur)
-    application.block_thread()
+    application.launch(theme=THEME, css=CSS)
