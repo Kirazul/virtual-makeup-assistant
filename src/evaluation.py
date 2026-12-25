@@ -5,7 +5,6 @@ import cv2
 import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import vision
-from skimage import data
 
 from detection import creer_detecteur, detecter_points, detecteur_image, extraire_points
 from maquillage import LOOKS, creer_masque, maquiller, taille_visage
@@ -74,7 +73,7 @@ def chronometrer(fonction, repetitions=20):
 
 
 if __name__ == "__main__":
-    image_test = data.astronaut()  # portrait NASA, domaine public
+    image_test = cv2.cvtColor(cv2.imread("../images/visage_test.jpg"), cv2.COLOR_BGR2RGB)
     points_test = detecter_points(image_test, detecteur_image)
     images_video, verite = creer_video_test(image_test, points_test)
     print(len(images_video), "images créées")

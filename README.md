@@ -7,7 +7,7 @@ Projet semestriel n°4 · Sujet 5 : Landmark Tracking · 2026/2027
 
 ## Fonctionnalités
 
-- 6 looks : Naturel, Soirée, Pop, Joker, Guerrier, Supporter
+- 6 looks : Naturel, Soirée, Pop, Super-héros, Chat, Supporter
 - Photo avec comparaison avant / après et protection des cheveux par un CNN
 - Vidéo maquillée, avec les mesures du suivi
 - Caméra en direct
@@ -26,7 +26,7 @@ python app.py          # lance l'interface
 python evaluation.py   # refait les mesures
 ```
 
-Les modèles sont téléchargés au premier lancement.
+Les modèles sont téléchargés au premier lancement. Pour la caméra en direct, cette méthode est la plus fluide : les images ne passent pas par Internet.
 
 ## Organisation
 
@@ -46,10 +46,10 @@ Valeurs en % de la distance entre les yeux. Plus petit = mieux.
 
 | Méthode | Tremblement à l'arrêt | Erreur en mouvement |
 |---|---|---|
-| Image par image | 0,659 | 0,76 |
-| Mode vidéo MediaPipe | 0,063 | 1,07 |
-| Mode vidéo + moyenne simple | 0,028 | 9,67 |
-| **Mode vidéo + One Euro** | **0,029** | **1,20** |
+| Image par image | 0,374 | 0,41 |
+| Mode vidéo MediaPipe | 0,030 | 0,77 |
+| Mode vidéo + moyenne simple | 0,015 | 3,71 |
+| **Mode vidéo + One Euro** | **0,014** | **0,91** |
 
 La vidéo est créée par `creer_video_test` avec un mouvement connu et une graine fixe.
 
@@ -57,4 +57,4 @@ La vidéo est créée par `creer_video_test` avec un mouvement connu et une grai
 
 - [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker) (Google)
 - [BiSeNet ResNet18](https://github.com/yakhyo/face-parsing) (dépôt sous licence MIT)
-- Image de test : portrait d'Eileen Collins, NASA, domaine public (`skimage.data.astronaut`)
+- Image de test : [portrait généré par StyleGAN](https://commons.wikimedia.org/wiki/File:Woman_1.jpg), domaine public. Cette personne n'existe pas.

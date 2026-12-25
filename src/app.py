@@ -1,8 +1,8 @@
 """Interface Gradio. Lancer : python app.py"""
 import time
 
+import cv2
 import gradio as gr
-from skimage import data
 
 from detection import detecter_points, detecteur_image
 from maquillage import LOOKS, conseiller_teinte, maquiller, zoom_visage
@@ -33,7 +33,7 @@ def traiter_image(image, nom, force, proteger):
     resultat = maquiller(image, points, preparer_look(nom, force))
     if proteger:
         resultat = proteger_cheveux(image, resultat, segmenter(image, points), points)
-    return (image, resultat), "💡 " + conseiller_teinte(image, points)
+    return (image, resultat), conseiller_teinte(image, points)
 
 
 def traiter_video(chemin, nom, force):
@@ -41,7 +41,7 @@ def traiter_video(chemin, nom, force):
     if chemin is None:
         raise gr.Error("Ajoutez d'abord une vidéo.")
     sortie, stats = maquiller_video(chemin, preparer_look(nom, force))
-    return sortie, (f"✅ {stats['images']} images · visage suivi dans {stats['visages (%)']:.0f} % "
+    return sortie, (f"{stats['images']} images · visage suivi dans {stats['visages (%)']:.0f} % "
                     f"des images · {stats['images/seconde']:.0f} images/seconde")
 
 
@@ -57,7 +57,8 @@ def traiter_camera(image, nom, force, suivi):
     return image, suivi
 
 
-image_test = data.astronaut()  # portrait NASA, domaine public
+# Portrait créé par une IA (StyleGAN), domaine public
+image_test = cv2.cvtColor(cv2.imread("../images/visage_test.jpg"), cv2.COLOR_BGR2RGB)
 points_test = detecter_points(image_test, detecteur_image)
 classes_test = segmenter(image_test, points_test)
 
@@ -74,13 +75,14 @@ THEME = gr.themes.Soft(
 # Quelques règles CSS : page centrée, titre, vignettes et textes discrets
 CSS = """
 .gradio-container main {box-sizing: border-box; width: 100% !important;
-    max-width: 960px !important; margin: auto; padding: 16px !important;}
+    max-width: 960px !important; margin: 0 auto !important; padding: 16px !important;}
 .titre {text-align: center; padding: 20px 0 4px;}
 .titre h1 {font-size: 2.1rem; font-weight: 600; letter-spacing: -0.02em;}
 .titre p {opacity: 0.65; font-size: 1.05rem;}
 .conseil p {text-align: center; opacity: 0.8;}
 #galerie, #galerie * {min-height: 0 !important;}
-#galerie, #galerie .grid-wrap {height: auto !important; max-height: none !important;}
+#galerie, #galerie .grid-wrap {height: auto !important; max-height: none !important;
+    overflow: hidden !important;}
 #galerie {background: transparent; border: 0 !important; box-shadow: none;}
 #galerie .caption-label {left: 0; right: 0; bottom: 0; max-width: none; border: none;
     border-radius: 0; text-align: center; color: white; background: rgba(0, 0, 0, 0.55);}
@@ -91,6 +93,10 @@ footer {display: none !important;}
     .paire {flex-direction: column;}
 }
 """
+
+
+# Petites images de caméra : le direct reste fluide même avec une connexion lente
+CAMERA = gr.WebcamOptions(mirror=True, constraints={"video": {"width": 480, "height": 360}})
 
 
 def creer_vignette(nom):
@@ -118,7 +124,8 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
         with gr.Row(elem_classes="paire"):
             image_entree = gr.Image(label="Votre photo", sources=["upload", "webcam"], height=420)
             image_sortie = gr.ImageSlider(label="Avant / Après", height=420,
-                                         slider_position=5, interactive=False)
+                                         slider_position=5, format="jpeg",
+                                         interactive=False)
         conseil = gr.Markdown(elem_classes="conseil")
         proteger = gr.Checkbox(value=True, label="Protéger les cheveux (CNN)")
         # Le résultat se met à jour tout seul à chaque changement
@@ -136,10 +143,12 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
     with gr.Tab("Caméra en direct"):
         memoire = gr.State(None)  # un suivi différent pour chaque visiteur
         with gr.Row(elem_classes="paire"):
-            camera = gr.Image(label="Caméra", sources=["webcam"], streaming=True, height=420)
-            direct = gr.Image(label="Résultat en direct", height=420, interactive=False)
+            camera = gr.Image(label="Caméra", sources=["webcam"], streaming=True, height=420,
+                              webcam_options=CAMERA)
+            direct = gr.Image(label="Résultat en direct", height=420, format="jpeg",
+                              interactive=False)
         camera.stream(traiter_camera, [camera, look, force, memoire], [direct, memoire],
-                      stream_every=0.1, show_progress="hidden")
+                      stream_every=0.04, show_progress="hidden")
 
 if __name__ == "__main__":
     application.launch(theme=THEME, css=CSS)

@@ -87,8 +87,8 @@ def couleur_en_lab(couleur_hex):
 
 # Part de la luminosité qui change : forte pour le liner, faible pour le blush
 FORCE_LUMINOSITE = {"levres": 0.6, "fard": 0.5, "liner": 1.0, "blush": 0.1,
-                    "fond": 0.8, "orbites": 1.0, "sourire": 0.8,
-                    "bande_haute": 1.0, "bande_basse": 1.0}
+                    "masque_heros": 1.0, "nez": 0.4, "moustaches": 1.0,
+                    "bande_haute": 0.9, "bande_basse": 0.9}
 
 
 def appliquer_zones(image, points, reglages):
@@ -137,57 +137,54 @@ LOOKS = {
                 "liner": ("#101030", 0.70), "blush": ("#F06A8A", 0.35)},
 }
 
-CONTOUR_VISAGE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
-                  397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
-                  172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
-
 # Oeil complet = paupière supérieure + paupière inférieure
 OEIL_DROIT = PAUPIERE_DROITE + [155, 154, 153, 145, 144, 163, 7]
 
 OEIL_GAUCHE = PAUPIERE_GAUCHE + [382, 381, 380, 374, 373, 390, 249]
 
-# Tour des yeux, du dessous du sourcil jusqu'aux cernes
-ORBITE_DROITE = [221, 222, 223, 224, 225, 226, 31, 228, 229, 230, 231, 232, 233, 244]
+# Masque de super-héros : des sourcils jusqu'au haut des joues
+MASQUE_HEROS = [70, 63, 105, 66, 107, 9, 336, 296, 334, 293, 300, 383, 372, 346,
+                347, 348, 349, 195, 120, 119, 118, 117, 143, 156]
 
-ORBITE_GAUCHE = [441, 442, 443, 444, 445, 446, 261, 448, 449, 450, 451, 452, 453, 464]
-
-# Traits : du coin de la bouche vers la joue, puis deux bandes sur chaque joue
+# Traits : moustaches du chat (3 par joue), puis deux bandes sur chaque joue
 LIGNES = {
-    "sourire": [[61, 216, 205], [291, 436, 425]],
-    "bande_haute": [[116, 117, 118, 119], [345, 346, 347, 348]],
-    "bande_basse": [[123, 50, 101], [352, 280, 330]],
+    "moustaches": [[36, 117], [206, 123], [216, 147], [266, 346], [426, 352], [436, 376]],
+    "bande_haute": [[116, 119], [345, 348]],
+    "bande_basse": [[123, 101], [352, 330]],
 }
+
+EPAISSEUR = {"moustaches": 0.018, "bande_haute": 0.09, "bande_basse": 0.09}
+
+BOUT_DU_NEZ = 4
 
 
 def creer_masque_personnage(zone, forme, points):
-    """Masques de la peinture de visage : fond, orbites, sourire et bandes."""
+    """Masques des personnages : masque de héros, nez, moustaches et bandes."""
     masque = np.zeros(forme[:2], dtype=np.float32)
     taille = taille_visage(points)
 
-    if zone == "fond":
-        remplir(masque, points, CONTOUR_VISAGE, 1.0)
-        remplir(masque, points, LEVRES_EXTERIEUR, 0.0)
-    elif zone == "orbites":
-        remplir(masque, points, ORBITE_DROITE, 1.0)
-        remplir(masque, points, ORBITE_GAUCHE, 1.0)
-        masque = adoucir(masque, 0.07 * taille)
+    if zone == "masque_heros":
+        remplir(masque, points, MASQUE_HEROS, 1.0)
+        remplir(masque, points, OEIL_DROIT, 0.0)  # les yeux ne sont pas peints
+        remplir(masque, points, OEIL_GAUCHE, 0.0)
+    elif zone == "nez":
+        x, y = points[BOUT_DU_NEZ].astype(int)
+        axes = (int(0.13 * taille), int(0.09 * taille))
+        cv2.ellipse(masque, (int(x), int(y)), axes, 0, 0, 360, 1.0, -1)
     else:
+        epaisseur = max(int(EPAISSEUR[zone] * taille), 1)
         for ligne in LIGNES[zone]:
             trace = points[ligne].astype(np.int32)
-            cv2.polylines(masque, [trace], False, 1.0, max(int(0.09 * taille), 1), cv2.LINE_AA)
+            cv2.polylines(masque, [trace], False, 1.0, epaisseur, cv2.LINE_AA)
 
-    # Les yeux ne sont jamais peints
-    remplir(masque, points, OEIL_DROIT, 0.0)
-    remplir(masque, points, OEIL_GAUCHE, 0.0)
-    return adoucir(masque, 0.02 * taille)
+    return adoucir(masque, 0.015 * taille)
 
-# « Supporter » porte le rouge et le blanc de la Tunisie
 LOOKS_PERSONNAGES = {
-    "Joker": {"fond": ("#F2F2EE", 0.80), "orbites": ("#101418", 0.90),
-              "sourire": ("#A80F1C", 0.85), "levres": ("#A80F1C", 0.90)},
-    "Guerrier": {"orbites": ("#15120F", 0.75), "bande_haute": ("#15120F", 0.85),
-                 "bande_basse": ("#15120F", 0.85)},
-    "Supporter": {"bande_haute": ("#E70013", 0.90), "bande_basse": ("#FFFFFF", 0.90)},
+    "Super-héros": {"masque_heros": ("#0B5C9E", 0.88)},
+    "Chat": {"nez": ("#F08CA0", 0.75), "moustaches": ("#3A2A2A", 0.85),
+             "liner": ("#1A1414", 0.80), "blush": ("#F2A0A8", 0.30)},
+    # Rouge et blanc, les couleurs de la Tunisie
+    "Supporter": {"bande_haute": ("#E70013", 0.85), "bande_basse": ("#FFFFFF", 0.85)},
 }
 
 LOOKS.update(LOOKS_PERSONNAGES)
