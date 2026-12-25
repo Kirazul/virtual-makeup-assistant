@@ -26,7 +26,7 @@ python app.py          # lance l'interface
 python evaluation.py   # refait les mesures
 ```
 
-Les modèles sont téléchargés au premier lancement. Pour la caméra en direct, cette méthode est la plus fluide : les images ne passent pas par Internet.
+Les modèles sont téléchargés au premier lancement. La caméra en direct est traitée dans le navigateur, sur le GPU du visiteur : les images ne quittent pas l'ordinateur.
 
 ## Organisation
 
