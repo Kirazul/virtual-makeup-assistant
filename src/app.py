@@ -5,10 +5,9 @@ import cv2
 import gradio as gr
 
 from detection import URL_MODELE, detecter_points, detecteur_image
-from maquillage import (BOUT_DU_NEZ, EPAISSEUR, FARD_DROIT, FARD_GAUCHE, FORCE_LUMINOSITE, JOUES,
-                        LEVRES_EXTERIEUR, LEVRES_INTERIEUR, LIGNES, LOOKS, MASQUE_HEROS, OEIL_DROIT,
-                        OEIL_GAUCHE, PAUPIERE_DROITE, PAUPIERE_GAUCHE, conseiller_teinte, maquiller,
-                        zoom_visage)
+from maquillage import (FARD_DROIT, FARD_GAUCHE, FORCE_LUMINOSITE, FORMES, JOUES, LEVRES_EXTERIEUR,
+                        LEVRES_INTERIEUR, LOOKS, PAUPIERE_DROITE, PAUPIERE_GAUCHE, VISAGE,
+                        conseiller_teinte, maquiller, zoom_visage)
 from segmentation import proteger_cheveux, segmenter
 from suivi import maquiller_video
 
@@ -105,18 +104,13 @@ def creer_vignette(nom):
 
 VIGNETTES = [creer_vignette(nom) for nom in LOOKS]
 
-# Les formes de la partie 4, décrites pour la page web.
-# Tailles et flous sont des fractions de la distance entre les yeux.
-FORMES = {
+# Les zones classiques (cellule 4.2), décrites comme les personnages (cellule 4.5)
+FORMES_CLASSIQUES = {
     "levres": {"pleins": [LEVRES_EXTERIEUR], "vides": [LEVRES_INTERIEUR], "flou": 0.02},
     "fard": {"pleins": [FARD_DROIT, FARD_GAUCHE], "flou": 0.08},
     "liner": {"lignes": [PAUPIERE_DROITE, PAUPIERE_GAUCHE], "epaisseur": 0.025, "flou": 0.008},
     "blush": {"ronds": [[joue, 0.16, 0.16] for joue in JOUES], "flou": 0.20},
-    "masque_heros": {"pleins": [MASQUE_HEROS], "vides": [OEIL_DROIT, OEIL_GAUCHE], "flou": 0.015},
-    "nez": {"ronds": [[BOUT_DU_NEZ, 0.13, 0.09]], "flou": 0.015},
 }
-for zone in LIGNES:  # moustaches et bandes
-    FORMES[zone] = {"lignes": LIGNES[zone], "epaisseur": EPAISSEUR[zone], "flou": 0.015}
 
 HTML_CAMERA = """
 <div class="direct">
@@ -130,7 +124,7 @@ HTML_CAMERA = """
 # Le navigateur ne comprend pas Python : le direct est donc écrit en JavaScript.
 # Il reprend les mêmes étapes : points (3.2), filtre (5.1), masques (4.2), couleur (4.3).
 JS_CAMERA = """
-const {FORMES, LOOKS, FORCE_LUMINOSITE, MODELE} = DONNEES;
+const {FORMES, LOOKS, FORCE_LUMINOSITE, VISAGE, MODELE} = DONNEES;
 const MEDIAPIPE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 
 const video = element.querySelector('video');    // image brute, invisible
@@ -157,6 +151,13 @@ async function chargerDetecteur() {
   }
   throw new Error('MediaPipe indisponible');
 }
+
+let chargement = null;                           // un seul téléchargement à la fois
+function charger() {
+  chargement = chargement || chargerDetecteur().catch(erreur => { chargement = null; throw erreur; });
+  return chargement;
+}
+charger().catch(() => {});                       // on commence avant le clic
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const tailleVisage = points => distance(points[33], points[263]);
@@ -186,9 +187,18 @@ function filtrer(points, temps) {
 // Étape 3 : dessiner le masque d'une zone (x0, y0 = coin du visage)
 function creerMasque(forme, points, x0, y0, largeur, hauteur) {
   const taille = tailleVisage(points);
+  // Axes du visage : les dessins tournent avec la tête
+  const ax = points[263][0] - points[33][0], ay = points[263][1] - points[33][1];
+  const placer = (i, x, y) => [points[i][0] - x0 + x * ax - y * ay, points[i][1] - y0 + x * ay + y * ax];
+
   const tracer = indices => {
     pochoir.beginPath();
-    for (const i of indices) pochoir.lineTo(points[i][0] - x0, points[i][1] - y0);
+    for (const i of indices) pochoir.lineTo(...placer(i, 0, 0));
+  };
+  const rond = (i, decalage, rx, ry) => {
+    pochoir.beginPath();
+    pochoir.ellipse(...placer(i, decalage, 0), rx * taille, ry * taille, Math.atan2(ay, ax), 0, 7);
+    pochoir.fill();
   };
   pochoir.canvas.width = largeur;                // change la taille et efface tout
   pochoir.canvas.height = hauteur;
@@ -197,14 +207,20 @@ function creerMasque(forme, points, x0, y0, largeur, hauteur) {
   pochoir.lineWidth = Math.max((forme.epaisseur || 0) * taille, 1);
 
   for (const indices of forme.pleins || []) { tracer(indices); pochoir.fill(); }
-  for (const indices of forme.lignes || []) { tracer(indices); pochoir.stroke(); }
-  for (const [i, rx, ry] of forme.ronds || []) {
+  for (const [i, sommets] of forme.dessins || []) {
     pochoir.beginPath();
-    pochoir.ellipse(points[i][0] - x0, points[i][1] - y0, rx * taille, ry * taille, 0, 0, 7);
+    for (const [x, y] of sommets) pochoir.lineTo(...placer(i, x, y));
     pochoir.fill();
   }
-  pochoir.globalCompositeOperation = 'destination-out';  // gomme : dents et yeux
+  for (const indices of forme.lignes || []) { tracer(indices); pochoir.stroke(); }
+  for (const [i, rx, ry] of forme.ronds || []) rond(i, 0, rx, ry);
+
+  pochoir.globalCompositeOperation = 'destination-in';   // rien ne dépasse du visage
+  tracer(forme.limite || VISAGE);
+  pochoir.fill();
+  pochoir.globalCompositeOperation = 'destination-out';  // gomme : dents, yeux, croissant
   for (const indices of forme.vides || []) { tracer(indices); pochoir.fill(); }
+  for (const [i, decalage, rayon] of forme.ronds_vides || []) rond(i, decalage, rayon, rayon);
   return pochoir.getImageData(0, 0, largeur, hauteur).data;
 }
 
@@ -242,11 +258,11 @@ function maquiller(points) {
   const hauteur = Math.min(Math.ceil(Math.max(...ys) + marge), toile.height) - y0;
   if (largeur < 1 || hauteur < 1) return;        // visage sorti de l'image
 
-  const {look, force} = window.reglages || {look: 'Soirée', force: 1};
+  const {look, force} = window.reglages || {look: 'Super-héros', force: 1};
   const visage = dessin.getImageData(x0, y0, largeur, hauteur);
   for (const [zone, [couleur, intensite]] of Object.entries(LOOKS[look])) {
     const masque = creerMasque(FORMES[zone], points, x0, y0, largeur, hauteur);
-    colorer(visage.data, masque, couleur, intensite * force, FORCE_LUMINOSITE[zone]);
+    colorer(visage.data, masque, couleur, intensite * force, FORCE_LUMINOSITE[zone] ?? 1);
   }
   dessin.putImageData(visage, x0, y0);
 }
@@ -266,6 +282,7 @@ function boucle() {
   if (visage) maquiller(filtrer(visage.map(p => [p.x * toile.width, p.y * toile.height]), temps));
   else filtre = null;                            // visage perdu : on oublie sa position
 
+  if (!debutMesure) { debutMesure = performance.now(); return; }  // 1re image : mise en route
   images++;
   if (temps - debutMesure > 1000) {              // affichage mis à jour chaque seconde
     const fps = Math.round(1000 * images / (temps - debutMesure));
@@ -291,10 +308,11 @@ bouton.onclick = async () => {
     infos.textContent = 'Préparation de la caméra...';
     video.srcObject = await navigator.mediaDevices.getUserMedia({video: {width: 640, height: 480}});
     await video.play();
-    if (!detecteur) await chargerDetecteur();
+    if (!detecteur) infos.textContent = 'Chargement de MediaPipe (une seule fois, environ 7 Mo)...';
+    await charger();
     actif = true;
     images = 0;
-    debutMesure = performance.now();
+    debutMesure = 0;
     bouton.textContent = 'Arrêter la caméra';
     boucle();
   } catch (erreur) {
@@ -309,8 +327,8 @@ bouton.onclick = async () => {
 """
 
 # Python transmet ses réglages à la page : les looks ne sont écrits qu'une seule fois
-DONNEES = {"FORMES": FORMES, "LOOKS": LOOKS, "FORCE_LUMINOSITE": FORCE_LUMINOSITE,
-           "MODELE": URL_MODELE}
+DONNEES = {"FORMES": {**FORMES_CLASSIQUES, **FORMES}, "LOOKS": LOOKS,
+           "FORCE_LUMINOSITE": FORCE_LUMINOSITE, "VISAGE": VISAGE, "MODELE": URL_MODELE}
 JS_CAMERA = JS_CAMERA.replace("DONNEES", json.dumps(DONNEES))
 
 with gr.Blocks(title="Virtual Makeup Assistant") as application:
@@ -318,8 +336,8 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
                 "Choisissez un style, puis ajoutez une photo, une vidéo ou activez la caméra.",
                 elem_classes="titre")
 
-    look = gr.Textbox("Soirée", visible=False)  # look choisi, propre à chaque visiteur
-    galerie = gr.Gallery(VIGNETTES, columns=6, height="auto", selected_index=1,
+    look = gr.Textbox("Super-héros", visible=False)  # look choisi, propre à chaque visiteur
+    galerie = gr.Gallery(VIGNETTES, columns=6, height="auto", selected_index=0,
                          allow_preview=False, interactive=False, show_label=False,
                          buttons=[], elem_id="galerie")
     galerie.select(choisir_look, None, look)
@@ -345,7 +363,8 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
         mesures = gr.Markdown(elem_classes="conseil")
         bouton_video.click(traiter_video, [video_entree, look, force], [video_sortie, mesures])
 
-    with gr.Tab("Caméra en direct"):
+    # render_children : la caméra se prépare dès l'ouverture de la page
+    with gr.Tab("Caméra en direct", render_children=True):
         gr.HTML(HTML_CAMERA, js_on_load=JS_CAMERA)
         # Transmet le look et l'intensité à la page, sans passer par Python
         gr.on([look.change, force.change], None, [look, force], None,

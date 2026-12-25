@@ -7,7 +7,7 @@ Projet semestriel n°4 · Sujet 5 : Landmark Tracking · 2026/2027
 
 ## Fonctionnalités
 
-- 6 looks : Naturel, Soirée, Pop, Super-héros, Chat, Supporter
+- 6 looks : Super-héros, Camouflage, Sportif, Tunisie, Cyber, Soirée
 - Photo avec comparaison avant / après et protection des cheveux par un CNN
 - Vidéo maquillée, avec les mesures du suivi
 - Caméra en direct
@@ -15,7 +15,9 @@ Projet semestriel n°4 · Sujet 5 : Landmark Tracking · 2026/2027
 
 ## Lancer le projet
 
-**Dans Colab :** ouvrir `Virtual_Makeup_Assistant.ipynb`, puis *Exécution → Tout exécuter*. La dernière cellule affiche le lien public.
+**Sur Kaggle (recommandé) :** importer `Virtual_Makeup_Assistant.ipynb`, puis dans *Settings* activer *Internet* et choisir *Accelerator → GPU T4*. Cliquer sur *Run All* : la dernière cellule affiche le lien public.
+
+**Dans Colab :** ouvrir le même notebook, puis *Exécution → Tout exécuter*.
 
 **Sur un ordinateur** (Python 3.11 ou plus récent, et [FFmpeg](https://ffmpeg.org) installé) :
 
