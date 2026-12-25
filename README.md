@@ -1,4 +1,4 @@
-# 💄 Virtual Makeup Assistant
+#  Virtual Makeup Assistant
 
 Maquillage virtuel sur photo, vidéo ou caméra, stabilisé par le suivi de 478 points du visage.
 
