@@ -1,0 +1,7 @@
+__pycache__/
+*.task
+*.onnx
+*.mp4
+cloudflared*
+tunnel.log
+Cahier_des_charges*.pdf
