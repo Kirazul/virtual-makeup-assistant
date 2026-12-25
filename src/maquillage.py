@@ -11,8 +11,9 @@ URL_PROJET = "https://raw.githubusercontent.com/Kirazul/virtual-makeup-assistant
 def dessiner_points(image, points):
     """Dessine un petit cercle vert sur chaque point."""
     copie = image.copy()
+    rayon = max(image.shape[1] // 250, 1)  # visible aussi sur une grande photo
     for x, y in points.astype(int):
-        cv2.circle(copie, (int(x), int(y)), 1, (0, 255, 0), -1)
+        cv2.circle(copie, (int(x), int(y)), rayon, (0, 255, 0), -1)
     return copie
 
 
