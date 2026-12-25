@@ -1,9 +1,11 @@
 """Segmentation du visage par un CNN pré-entraîné (BiSeNet)."""
 import os
+import shutil
 import urllib.request
 
 import cv2
 import numpy as np
+import onnxruntime as ort
 
 from maquillage import adoucir, taille_visage
 
@@ -14,7 +16,13 @@ URL_CNN = ("https://github.com/yakhyo/face-parsing/releases/download/weights/res
 if not os.path.exists(MODELE_CNN):
     urllib.request.urlretrieve(URL_CNN, MODELE_CNN)
 
-reseau = cv2.dnn.readNetFromONNX(MODELE_CNN)
+# Le GPU si la machine en a un (nvidia-smi est l'outil de NVIDIA), sinon le processeur
+PROCESSEURS = ["CPUExecutionProvider"]
+
+if shutil.which("nvidia-smi"):
+    PROCESSEURS.insert(0, "CUDAExecutionProvider")
+
+reseau = ort.InferenceSession(MODELE_CNN, providers=PROCESSEURS)
 
 # Numéros des classes utiles (le modèle en connaît 19)
 CLASSES_LEVRES = [12, 13]
@@ -34,8 +42,8 @@ def segmenter(image, points):
     entree = (entree - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
     entree = entree.transpose(2, 0, 1)[None].astype(np.float32)  # (1, 3, 512, 512)
 
-    reseau.setInput(entree)
-    scores = reseau.forward("output")[0]  # (19, 512, 512) : un score par classe
+    nom_entree = reseau.get_inputs()[0].name
+    scores = reseau.run(["output"], {nom_entree: entree})[0][0]  # (19, 512, 512) : un score par classe
     classes = scores.argmax(axis=0).astype(np.uint8)
 
     # On remet le résultat à sa place dans l'image complète
