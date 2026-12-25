@@ -8,7 +8,7 @@ import numpy as np
 from mediapipe.tasks.python import vision
 
 from detection import creer_detecteur, extraire_points
-from maquillage import maquiller, taille_visage
+from maquillage import dessiner_points, maquiller, taille_visage
 
 
 class FiltreOneEuro:
@@ -70,21 +70,38 @@ class SuiviVisage:
         return self.filtre.filtrer(points, dt)
 
 
-def maquiller_video(chemin, reglages, sortie="resultat.mp4", largeur_max=720):
-    """Maquille chaque image d'une vidéo et renvoie (chemin du résultat, statistiques)."""
+def lire_video(chemin):
+    """Donne les images RGB d'une vidéo une par une, pour ne pas remplir la mémoire."""
     lecture = cv2.VideoCapture(chemin)
-    fps = lecture.get(cv2.CAP_PROP_FPS) or 25
+    annoncees, lues = int(lecture.get(cv2.CAP_PROP_FRAME_COUNT)), 0
+    while True:
+        ok, image = lecture.read()
+        if not ok:  # fin de la vidéo
+            break
+        lues += 1
+        yield cv2.cvtColor(image, cv2.COLOR_BGR2RGB)  # OpenCV lit en BGR
+    lecture.release()
+    if lues < 0.9 * annoncees:
+        print(f"Attention : {lues} images lues sur {annoncees} dans {chemin}")
+
+
+def cadence(chemin):
+    """Nombre d'images par seconde (25 si la vidéo ne le précise pas)."""
+    return cv2.VideoCapture(chemin).get(cv2.CAP_PROP_FPS) or 25
+
+
+def maquiller_video(chemin, reglages, sortie="resultat.mp4", retouche=None,
+                    montrer_points=False, largeur_max=720):
+    """Maquille chaque image d'une vidéo et renvoie (chemin du résultat, statistiques).
+
+    retouche : fonction facultative appelée après le maquillage (le CNN de la section 6)."""
+    fps = cadence(chemin)
     suivi = SuiviVisage()
     ecriture = None
     total = visages = 0
     debut = time.time()
 
-    while True:
-        ok, image = lecture.read()
-        if not ok:  # fin de la vidéo
-            break
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)  # OpenCV lit en BGR
-
+    for image in lire_video(chemin):
         # On réduit les grandes vidéos (dimensions paires exigées par le format mp4)
         echelle = min(1, largeur_max / image.shape[1])
         taille = [int(c * echelle) // 2 * 2 for c in (image.shape[1], image.shape[0])]
@@ -92,7 +109,10 @@ def maquiller_video(chemin, reglages, sortie="resultat.mp4", largeur_max=720):
 
         points = suivi.suivre(image, int(total * 1000 / fps))
         if points is not None:
-            image = maquiller(image, points, reglages)
+            maquillee = maquiller(image, points, reglages)
+            if retouche:
+                maquillee = retouche(image, maquillee, points)
+            image = dessiner_points(maquillee, points) if montrer_points else maquillee
             visages += 1
 
         if ecriture is None:
@@ -101,7 +121,6 @@ def maquiller_video(chemin, reglages, sortie="resultat.mp4", largeur_max=720):
         ecriture.write(cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
         total += 1
 
-    lecture.release()
     if total == 0:
         raise ValueError("Vidéo illisible ou vide")
     ecriture.release()

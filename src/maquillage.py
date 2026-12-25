@@ -1,6 +1,19 @@
 """Zones du visage, masques, couleurs et looks."""
+import os
+import urllib.request
+
 import cv2
 import numpy as np
+
+URL_PROJET = "https://raw.githubusercontent.com/Kirazul/virtual-makeup-assistant/main/"
+
+
+def dessiner_points(image, points):
+    """Dessine un petit cercle vert sur chaque point."""
+    copie = image.copy()
+    for x, y in points.astype(int):
+        cv2.circle(copie, (int(x), int(y)), 1, (0, 255, 0), -1)
+    return copie
 
 
 def zoom_visage(image, points, marge=30):
@@ -26,20 +39,131 @@ FARD_DROIT = PAUPIERE_DROITE + [221, 222, 223, 224, 225]
 
 FARD_GAUCHE = PAUPIERE_GAUCHE + [441, 442, 443, 444, 445]
 
-# Centre des joues, et coins externes des yeux (pour mesurer la taille du visage)
-JOUES = [50, 280]
+# Oeil complet = paupière supérieure + paupière inférieure
+OEIL_DROIT = PAUPIERE_DROITE + [155, 154, 153, 145, 144, 163, 7]
 
-COINS_YEUX = [33, 263]
+OEIL_GAUCHE = PAUPIERE_GAUCHE + [382, 381, 380, 374, 373, 390, 249]
 
 
 def taille_visage(points):
-    """Distance entre les deux yeux : elle sert d'unité de mesure."""
-    return np.linalg.norm(points[COINS_YEUX[0]] - points[COINS_YEUX[1]])
+    """Distance entre les coins externes des yeux : notre unité de mesure.
+
+    De profil, les yeux semblent se rapprocher. On utilise alors la hauteur
+    du visage (front-menton), qui vaut environ deux fois cette distance."""
+    yeux = np.linalg.norm(points[33] - points[263])
+    hauteur = np.linalg.norm(points[10] - points[152])
+    return max(yeux, hauteur / 2)
+
+# Visage 3D moyen fourni par MediaPipe : 468 sommets reliés par 898 triangles
+VISAGE_3D = "visage_3d.obj"
+
+if not os.path.exists(VISAGE_3D):
+    urllib.request.urlretrieve(URL_PROJET + "images/visage_3d.obj", VISAGE_3D)
 
 
-def remplir(masque, points, indices, valeur):
-    """Remplit le polygone formé par les points demandés."""
-    cv2.fillPoly(masque, [points[indices].astype(np.int32)], valeur)
+def lire_visage_3d(chemin):
+    """Lit les sommets (lignes « v ») et les triangles (lignes « f ») du fichier."""
+    lignes = [ligne.split() for ligne in open(chemin)]
+    sommets = np.array([l[1:4] for l in lignes if l and l[0] == "v"], dtype=float)
+    triangles = np.array([[int(n.split("/")[0]) - 1 for n in l[1:4]]
+                          for l in lignes if l and l[0] == "f"])
+    # Repère de dessin : (0, 0) entre les yeux, 1 = distance entre les yeux, y vers le bas
+    centre, unite = (sommets[33] + sommets[263]) / 2, sommets[263, 0] - sommets[33, 0]
+    return (sommets - centre) / unite * [1, -1, 1], triangles
+
+SOMMETS, TRIANGLES = lire_visage_3d(VISAGE_3D)
+
+
+def aires(points):
+    """Aire de chaque triangle, avec un signe : positif = le triangle nous fait face."""
+    a, b, c = points[TRIANGLES[:, 0]], points[TRIANGLES[:, 1]], points[TRIANGLES[:, 2]]
+    return (c - a)[:, 0] * (b - a)[:, 1] - (c - a)[:, 1] * (b - a)[:, 0]
+
+
+def ancrer(dessin):
+    """Trouve, pour chaque sommet d'un dessin, son triangle et sa place dans ce triangle.
+
+    La place est donnée par 3 poids (coordonnées barycentriques) dont la somme vaut 1."""
+    devant = TRIANGLES[aires(SOMMETS[:, :2]) > 1e-6]
+    a, b, c = (SOMMETS[devant[:, k], :2] for k in range(3))
+    numeros, poids = [], []
+    for sommet in np.array(dessin, dtype=float):
+        # w1 et w2 résolvent : sommet = a + w1 (b - a) + w2 (c - a)
+        u, v, d = b - a, c - a, sommet - a
+        double = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+        w1 = (d[:, 0] * v[:, 1] - d[:, 1] * v[:, 0]) / double
+        w2 = (u[:, 0] * d[:, 1] - u[:, 1] * d[:, 0]) / double
+        w = np.stack([1 - w1 - w2, w1, w2], axis=1)
+        choix = np.argmax(np.minimum(w.min(axis=1), 0))  # le triangle qui contient le sommet
+        w = np.clip(w[choix], 0, 1)                      # hors du visage : ramené au bord
+        numeros.append(devant[choix])
+        poids.append(w / w.sum())
+    return np.array(numeros), np.array(poids)
+
+
+def ancrer_points(indices):
+    """Même format pour un contour fait de points MediaPipe : un seul poids, égal à 1."""
+    return np.array([[i, i, i] for i in indices]), np.array([[1.0, 0.0, 0.0]] * len(indices))
+
+
+def placer(ancrage, points, visibles):
+    """Position du dessin dans l'image, sans la partie cachée par la rotation de la tête."""
+    numeros, poids = ancrage
+    position = (points[numeros] * poids[:, :, None]).sum(axis=1)  # moyenne pondérée
+    return position[visibles[numeros].all(axis=1)]
+
+
+def miroir(dessin):
+    """Copie un dessin de l'autre côté du visage."""
+    return [[-x, y] for x, y in dessin]
+
+# Une forme = des contours à remplir, à tracer ou à effacer.
+# « epaisseur » et « flou » sont des fractions de la distance entre les yeux.
+JOUE = [[0.36, 0.36], [0.46, 0.26], [0.62, 0.12], [0.74, 0.02], [0.76, 0.14],
+        [0.66, 0.30], [0.52, 0.42], [0.40, 0.44]]
+
+FORMES = {
+    "levres": {"pleins": [ancrer_points(LEVRES_EXTERIEUR)],
+               "vides": [ancrer_points(LEVRES_INTERIEUR)], "flou": 0.02},
+    "fard": {"pleins": [ancrer_points(FARD_DROIT), ancrer_points(FARD_GAUCHE)],
+             "vides": [ancrer_points(OEIL_DROIT), ancrer_points(OEIL_GAUCHE)], "flou": 0.07},
+    "liner": {"lignes": [ancrer_points(PAUPIERE_DROITE), ancrer_points(PAUPIERE_GAUCHE)],
+              "pleins": [ancrer_points([160, 33, 226]), ancrer_points([387, 263, 446])],
+              "epaisseur": 0.022, "flou": 0.008},
+    "blush": {"pleins": [ancrer(JOUE), ancrer(miroir(JOUE))], "flou": 0.16},
+}
+
+
+def aire(contour):
+    """Aire d'un contour, en pixels carrés."""
+    return cv2.contourArea(contour.astype(np.float32))
+
+
+def longueur(ligne):
+    """Longueur d'une ligne, en pixels."""
+    return cv2.arcLength(ligne.astype(np.float32), False)
+
+
+def modele(ancrage):
+    """Le même dessin sur le visage 3D moyen, vu de face : il sert de référence."""
+    numeros, poids = ancrage
+    return (SOMMETS[numeros, :2] * poids[:, :, None]).sum(axis=1)
+
+
+def pixels(sommets):
+    """Coordonnées pour OpenCV : 4 bits après la virgule, donc des bords plus précis."""
+    return np.round(sommets * 16).astype(np.int32)
+
+
+def analyser_pose(points, taille_image):
+    """Trouve les points visibles et la surface du visage tournée vers la caméra."""
+    face = TRIANGLES[aires(points) > 0]
+    visibles = np.zeros(len(points), dtype=bool)
+    visibles[face] = True
+    surface = np.zeros(taille_image[:2], dtype=np.float32)
+    for triangle in pixels(points[face]):
+        cv2.fillConvexPoly(surface, triangle, 1.0, cv2.LINE_8, shift=4)
+    return visibles, adoucir(surface, 0.02 * taille_visage(points))
 
 
 def adoucir(masque, rayon):
@@ -48,35 +172,36 @@ def adoucir(masque, rayon):
     return cv2.GaussianBlur(masque, (noyau, noyau), 0)
 
 
-def creer_masque(zone, forme, points):
+def opacite(mesure, reference):
+    """1 = dessin vu de face. Diminue jusqu'à 0 quand il est vu presque par la tranche."""
+    return float(np.clip((mesure / reference - 0.15) / 0.25, 0, 1))
+
+
+def creer_masque(zone, taille_image, points, pose=None):
     """Renvoie un masque entre 0 (rien) et 1 (maquillage) pour une zone."""
-    masque = np.zeros(forme[:2], dtype=np.float32)
-    taille = taille_visage(points)
+    forme, taille = FORMES[zone], taille_visage(points)
+    visibles, surface = pose or analyser_pose(points, taille_image)
+    masque = np.zeros(taille_image[:2], dtype=np.float32)
 
-    if zone == "levres":
-        remplir(masque, points, LEVRES_EXTERIEUR, 1.0)
-        remplir(masque, points, LEVRES_INTERIEUR, 0.0)  # on retire dents et langue
-        return adoucir(masque, 0.02 * taille)
+    for ancrage in forme.get("pleins", []):
+        contour = placer(ancrage, points, visibles)
+        if len(contour) > 2:  # sinon ce côté du visage est caché
+            valeur = opacite(aire(contour), aire(modele(ancrage)) * taille ** 2)
+            cv2.fillPoly(masque, [pixels(contour)], valeur, cv2.LINE_AA, shift=4)
 
-    if zone == "fard":
-        remplir(masque, points, FARD_DROIT, 1.0)
-        remplir(masque, points, FARD_GAUCHE, 1.0)
-        return adoucir(masque, 0.08 * taille)
+    for ancrage in forme.get("lignes", []):
+        ligne = placer(ancrage, points, visibles)
+        if len(ligne) > 1:
+            valeur = opacite(longueur(ligne), longueur(modele(ancrage)) * taille)
+            epaisseur = max(round(forme["epaisseur"] * taille), 1)
+            cv2.polylines(masque, [pixels(ligne)], False, valeur, epaisseur, cv2.LINE_AA, shift=4)
 
-    if zone == "liner":
-        epaisseur = max(int(0.025 * taille), 1)
-        for paupiere in (PAUPIERE_DROITE, PAUPIERE_GAUCHE):
-            ligne = points[paupiere].astype(np.int32)
-            cv2.polylines(masque, [ligne], False, 1.0, epaisseur, cv2.LINE_AA)
-        return adoucir(masque, 0.008 * taille)
+    for ancrage in forme.get("vides", []):  # on efface à la fin : dents, yeux...
+        contour = placer(ancrage, points, visibles)
+        if len(contour) > 2:
+            cv2.fillPoly(masque, [pixels(contour)], 0.0, cv2.LINE_AA, shift=4)
 
-    if zone == "blush":
-        for joue in JOUES:
-            x, y = points[joue].astype(int)
-            cv2.circle(masque, (int(x), int(y)), int(0.16 * taille), 1.0, -1)
-        return adoucir(masque, 0.20 * taille)
-
-    return creer_masque_forme(FORMES[zone], forme, points)  # personnages, définis en 4.5
+    return adoucir(masque, forme["flou"] * taille) * surface  # rien ne dépasse du visage
 
 
 def couleur_en_lab(couleur_hex):
@@ -87,29 +212,38 @@ def couleur_en_lab(couleur_hex):
 
 # Part de la luminosité qui change : forte pour le liner, faible pour le blush.
 # Les zones absentes de cette liste sont peintes complètement (1.0).
-FORCE_LUMINOSITE = {"levres": 0.6, "fard": 0.5, "blush": 0.1}
+FORCE_LUMINOSITE = {"levres": 0.6, "fard": 0.6, "blush": 0.15}
+
+
+def mesurer_eclairage(luminosite, surface):
+    """1 = visage bien éclairé ; plus petit = pièce sombre, donc peinture plus sombre."""
+    moyenne = luminosite[surface > 0.5].mean() if (surface > 0.5).any() else 160
+    return float(min(0.35 + 0.65 * moyenne / 160, 1))
 
 
 def appliquer_zones(image, points, reglages):
     """Applique chaque zone. reglages = {zone: (couleur, intensité entre 0 et 1)}."""
     lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
+    origine = lab[:, :, 0].copy()  # les ombres d'origine du visage
+    pose = analyser_pose(points, image.shape)
+    eclairage = mesurer_eclairage(origine, pose[1])
 
     for zone, (couleur, intensite) in reglages.items():
-        if intensite == 0:
-            continue
-        masque = creer_masque(zone, image.shape, points) * intensite
-        if masque.sum() == 0:  # zone hors de l'image
+        masque = creer_masque(zone, image.shape, points, pose) * intensite
+        if masque.sum() == 0:  # intensité nulle ou zone cachée
             continue
         cible = couleur_en_lab(couleur)
 
-        # Luminosité L : on décale toute la zone, donc la texture reste visible
-        moyenne = np.average(lab[:, :, 0], weights=masque)
-        decalage = (cible[0] - moyenne) * FORCE_LUMINOSITE.get(zone, 1.0)
-        lab[:, :, 0] += masque * decalage
+        # Luminosité L : la peinture reçoit les mêmes ombres que la peau
+        ombres = np.clip(origine / np.average(origine, weights=masque), 0, 1.4)
+        peinture = cible[0] * eclairage * ombres
+        poids = masque * FORCE_LUMINOSITE.get(zone, 1.0)
+        lab[:, :, 0] += poids * (peinture - lab[:, :, 0])
 
-        # Couleur A et B : mélange entre la couleur d'origine et la couleur choisie
+        # Couleur A et B (128 = gris) : moins vive dans l'ombre et dans une pièce sombre
         for canal in (1, 2):
-            lab[:, :, canal] = (1 - masque) * lab[:, :, canal] + masque * cible[canal]
+            teinte = 128 + (cible[canal] - 128) * eclairage * np.minimum(ombres, 1)
+            lab[:, :, canal] += masque * (teinte - lab[:, :, canal])
 
     lab = np.clip(lab, 0, 255).astype(np.uint8)
     return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
@@ -128,135 +262,129 @@ def maquiller(image, points, reglages):
     return resultat
 
 LOOKS = {
-    "Soirée": {"levres": ("#A3081F", 0.75), "fard": ("#4A2C4F", 0.55),
-               "liner": ("#0A0A0A", 0.85), "blush": ("#D45D6A", 0.35)},
+    "Soirée": {"fard": ("#6E3B3F", 0.65), "liner": ("#0A0A0A", 0.85),
+               "blush": ("#B8574F", 0.28), "levres": ("#9E1228", 0.78)},
 }
 
-# Oeil complet = paupière supérieure + paupière inférieure
-OEIL_DROIT = PAUPIERE_DROITE + [155, 154, 153, 145, 144, 163, 7]
+# Les dessins utilisent le repère du visage : (0, 0) est entre les yeux,
+# 1 = distance entre les yeux, x va vers la droite et y vers le bas.
+YEUX = [ancrer_points(OEIL_DROIT), ancrer_points(OEIL_GAUCHE)]
 
-OEIL_GAUCHE = PAUPIERE_GAUCHE + [382, 381, 380, 374, 373, 390, 249]
-
-YEUX = [OEIL_DROIT, OEIL_GAUCHE]
-
-# Contour du visage, et masque de super-héros (des sourcils au haut des joues)
-VISAGE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
-          152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
-
-MASQUE_HEROS = [70, 63, 105, 66, 107, 9, 336, 296, 334, 293, 300, 383, 372, 346,
-                347, 348, 349, 195, 120, 119, 118, 117, 143, 156]
-
-# Visage sans le front : tempes, mâchoire, puis sourcils
-SOURCILS = [70, 63, 105, 66, 107, 9, 336, 296, 334, 293, 300]
-
-VISAGE_SANS_FRONT = VISAGE[VISAGE.index(389):VISAGE.index(162) + 1] + SOURCILS
-
-PAS_PEINT = YEUX + [LEVRES_EXTERIEUR]  # zones laissées naturelles
-
-# Tracé du look Cyber, et points lumineux au bout des lignes
-CIRCUIT = [[127, 116, 118, 100], [147, 205, 36], [205, 212, 170], [10, 151, 9],
-           [356, 345, 347, 329], [376, 425, 266], [425, 432, 395]]
-
-BOUTS = [100, 36, 170, 9, 329, 266, 395]
+# Contour complet du visage
+VISAGE_ENTIER = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378,
+                 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21,
+                 54, 103, 67, 109]
 
 
-def etoile(rayon, x=0.0):
+def arrondir(contour, tours=3):
+    """Coupe les coins d'un contour fermé, plusieurs fois : il devient une courbe."""
+    p = np.array(contour, dtype=float)
+    for _ in range(tours):
+        suivant = np.roll(p, -1, axis=0)
+        p = np.stack([0.75 * p + 0.25 * suivant, 0.25 * p + 0.75 * suivant], 1).reshape(-1, 2)
+    return p.tolist()
+
+
+def detailler(contour, pas=0.03, ferme=True):
+    """Ajoute des sommets sur les côtés, pour que le dessin épouse la courbe du visage."""
+    contour = contour + contour[:1] if ferme else contour
+    sortie = []
+    for debut, fin in zip(np.array(contour), np.array(contour[1:])):
+        nombre = max(int(np.linalg.norm(fin - debut) / pas), 1)
+        sortie += [debut + (fin - debut) * k / nombre for k in range(nombre)]
+    return [list(s) for s in sortie] + ([] if ferme else [contour[-1]])
+
+
+def rond(x, y, rayon):
+    """Cercle fait de 40 sommets."""
+    angles = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+    return np.stack([x + rayon * np.cos(angles), y + rayon * np.sin(angles)], 1).tolist()
+
+
+def etoile(x, y, rayon):
     """Étoile à 5 branches : 10 sommets, un grand rayon puis un petit."""
     angles = np.pi + np.arange(10) * np.pi / 5
     rayons = np.where(np.arange(10) % 2 == 0, rayon, 0.4 * rayon)
-    return np.stack([x + rayons * np.cos(angles), rayons * np.sin(angles)], axis=1).tolist()
+    return np.stack([x + rayons * np.cos(angles), y + rayons * np.sin(angles)], 1).tolist()
 
 
-def bande(hauteur, epaisseur, phase=0):
-    """Bande inclinée et ondulée qui traverse tout le visage."""
-    x = np.linspace(-0.8, 0.8, 24)
-    haut = hauteur + 0.35 * x + 0.035 * np.sin(9 * x + phase)
-    bas = haut + epaisseur * (1 + 0.35 * np.sin(6 * x + phase))
-    return np.concatenate([np.stack([x, haut], 1), np.stack([x, bas], 1)[::-1]]).tolist()
+def taches(graine, part):
+    """Taches de camouflage : du bruit flouté, dont on garde les valeurs les plus hautes."""
+    bruit = np.random.default_rng(graine).normal(size=(230, 200)).astype(np.float32)
+    bruit = cv2.GaussianBlur(bruit, (0, 0), sigmaX=11, sigmaY=6)
+    zone = (bruit > np.quantile(bruit, 1 - part)).astype(np.uint8)
 
-# Une forme = des dessins simples, placés sur les points du visage :
-#   pleins / vides : contours à remplir / à effacer      lignes : traits
-#   limite  : zone à ne pas dépasser (le visage entier par défaut)
-#   ronds   : [point, rayon horizontal, rayon vertical]
-#   dessins : [point, sommets]   ronds_vides : [point, décalage, rayon]
-# Toutes les tailles sont des fractions de la distance entre les yeux.
-FORMES = {
-    "masque_heros": {"pleins": [MASQUE_HEROS], "vides": YEUX, "flou": 0.012},
-    "contour_heros": {"lignes": [MASQUE_HEROS + MASQUE_HEROS[:1]], "epaisseur": 0.03, "flou": 0.008},
+    # 1 pixel du bruit = 0.01 unité. On ne garde que l'intérieur du visage.
+    origine = np.array([-1.0, -0.75])
+    visage = np.zeros_like(zone)
+    cv2.fillPoly(visage, [np.int32((SOMMETS[VISAGE_ENTIER, :2] - origine) * 100)], 1)
+    contours, _ = cv2.findContours(zone & visage, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    return [ancrer(c[::3, 0] * 0.01 + origine) for c in contours if len(c) > 40]
 
-    # Camouflage : une base kaki, puis des bandes ondulées vertes et brunes
-    "camo_base": {"pleins": [VISAGE_SANS_FRONT], "vides": PAS_PEINT, "flou": 0.03},
-    "camo_vert": {"dessins": [[4, bande(y, 0.17)] for y in (-0.46, 0.00, 0.44)],
-                  "limite": VISAGE_SANS_FRONT, "vides": PAS_PEINT, "flou": 0.02},
-    "camo_brun": {"dessins": [[4, bande(y, 0.09, phase=2)] for y in (-0.22, 0.24, 0.66)],
-                  "limite": VISAGE_SANS_FRONT, "vides": PAS_PEINT, "flou": 0.02},
+# Masque de super-héros : on dessine la moitié droite, le miroir fait l'autre
+DEMI_MASQUE = [[0.06, -0.17], [0.22, -0.30], [0.46, -0.36], [0.80, -0.50], [0.76, -0.16],
+               [0.70, 0.08], [0.54, 0.24], [0.32, 0.25], [0.17, 0.16], [0.09, 0.25]]
 
-    # Bandes noires des sportifs, plus fines vers l'extérieur
-    "bandes_sport": {"dessins": [[119, [[-0.22, -0.02], [0.10, -0.05], [0.10, 0.06], [-0.22, 0.04]]],
-                                 [348, [[0.22, -0.02], [-0.10, -0.05], [-0.10, 0.06], [0.22, 0.04]]]],
-                     "flou": 0.012},
+MASQUE = arrondir(DEMI_MASQUE + miroir(DEMI_MASQUE)[::-1])
 
-    # Drapeau tunisien : fond rouge, disque blanc, croissant et étoile rouges
-    "drapeau": {"dessins": [[joue, [[-0.19, -0.13], [0.19, -0.13], [0.19, 0.13], [-0.19, 0.13]]]
-                            for joue in JOUES], "flou": 0.010},
-    "disque": {"ronds": [[joue, 0.090, 0.090] for joue in JOUES], "flou": 0.004},
-    "croissant": {"ronds": [[joue, 0.066, 0.066] for joue in JOUES],
-                  "ronds_vides": [[joue, 0.018, 0.053] for joue in JOUES], "flou": 0.002},
-    "etoile": {"dessins": [[joue, etoile(0.040, x=0.022)] for joue in JOUES], "flou": 0.002},
+# Deux traits sous chaque oeil, plus fins vers l'extérieur
+TRAIT_1 = [[0.17, 0.17], [0.40, 0.18], [0.68, 0.10], [0.69, 0.14], [0.42, 0.29], [0.19, 0.28]]
 
-    # Lignes néon : un halo large et flou, puis un trait fin et clair
-    "halo": {"lignes": CIRCUIT, "epaisseur": 0.07, "flou": 0.09},
-    "neon": {"lignes": CIRCUIT, "ronds": [[point, 0.025, 0.025] for point in BOUTS],
-             "epaisseur": 0.018, "flou": 0.004},
-}
+TRAIT_2 = [[0.29, 0.36], [0.46, 0.34], [0.66, 0.23], [0.67, 0.26], [0.48, 0.42], [0.31, 0.42]]
+
+# Drapeau sur chaque joue
+DRAPEAU = [[0.27, 0.27], [0.69, 0.27], [0.69, 0.55], [0.27, 0.55]]
+
+CENTRES = [0.48, -0.48]
+
+# Circuit du look Cyber (moitié droite) et points lumineux au bout des lignes
+CIRCUIT = [[[0.80, -0.06], [0.62, 0.17], [0.34, 0.21]], [[0.76, 0.40], [0.56, 0.40], [0.40, 0.33]],
+           [[0.56, 0.40], [0.47, 0.62], [0.47, 0.88], [0.30, 1.08]],
+           [[0.10, -0.52], [0.10, -0.34], [0.34, -0.34], [0.62, -0.30]]]
+
+BOUTS = [[0.34, 0.21], [0.40, 0.33], [0.30, 1.08], [0.10, -0.52], [0.62, -0.30]]
+
+LIGNES = [ancrer(detailler(l, ferme=False)) for l in CIRCUIT + [miroir(l) for l in CIRCUIT]]
 
 
-def creer_masque_forme(forme, taille_image, points):
-    """Dessine une forme de FORMES et renvoie son masque, entre 0 et 1."""
-    masque = np.zeros(taille_image[:2], dtype=np.float32)
-    taille = taille_visage(points)
-    # Axes du visage : les dessins tournent avec la tête
-    axe_x = points[COINS_YEUX[1]] - points[COINS_YEUX[0]]
-    axe_y = np.array([-axe_x[1], axe_x[0]])
-    angle = np.degrees(np.arctan2(axe_x[1], axe_x[0]))
+def deux_cotes(contour):
+    """Ancre un contour et son miroir."""
+    return [ancrer(detailler(contour)), ancrer(detailler(miroir(contour)))]
 
-    def rond(centre, rx, ry, valeur):
-        x, y = centre.astype(int)
-        cv2.ellipse(masque, (int(x), int(y)), (int(rx * taille), int(ry * taille)),
-                    angle, 0, 360, valeur, -1, cv2.LINE_AA)
+FORMES.update({
+    "masque": {"pleins": [ancrer(detailler(MASQUE))], "vides": YEUX, "flou": 0.012},
+    "bordure": {"lignes": [ancrer(detailler(MASQUE + MASQUE[:1], ferme=False))],
+                "epaisseur": 0.032, "flou": 0.008},
 
-    for contour in forme.get("pleins", []):
-        remplir(masque, points, contour, 1.0)
-    for point, sommets in forme.get("dessins", []):
-        sommets = [points[point] + x * axe_x + y * axe_y for x, y in sommets]
-        cv2.fillPoly(masque, [np.int32(sommets)], 1.0, cv2.LINE_AA)
-    for ligne in forme.get("lignes", []):
-        epaisseur = max(int(forme["epaisseur"] * taille), 1)
-        cv2.polylines(masque, [np.int32(points[ligne])], False, 1.0, epaisseur, cv2.LINE_AA)
-    for point, rx, ry in forme.get("ronds", []):
-        rond(points[point], rx, ry, 1.0)
+    "camo_base": {"pleins": [ancrer_points(VISAGE_ENTIER)],
+                  "vides": YEUX + [ancrer_points(LEVRES_EXTERIEUR)], "flou": 0.03},
+    "camo_vert": {"pleins": taches(4, 0.42),
+                  "vides": YEUX + [ancrer_points(LEVRES_EXTERIEUR)], "flou": 0.015},
+    "camo_brun": {"pleins": taches(104, 0.22),
+                  "vides": YEUX + [ancrer_points(LEVRES_EXTERIEUR)], "flou": 0.015},
 
-    # Rien ne doit dépasser du visage, même quand la tête tourne
-    visage = np.zeros_like(masque)
-    remplir(visage, points, forme.get("limite", VISAGE), 1.0)
-    masque *= visage
+    "traits": {"pleins": deux_cotes(arrondir(TRAIT_1, 2)) + deux_cotes(arrondir(TRAIT_2, 2)),
+               "flou": 0.015},
 
-    # On efface à la fin : yeux, lèvres, intérieur du croissant
-    for contour in forme.get("vides", []):
-        remplir(masque, points, contour, 0.0)
-    for point, decalage, rayon in forme.get("ronds_vides", []):
-        rond(points[point] + decalage * axe_x, rayon, rayon, 0.0)
+    "drapeau": {"pleins": deux_cotes(DRAPEAU), "flou": 0.012},
+    "disque": {"pleins": [ancrer(rond(x, 0.41, 0.095)) for x in CENTRES], "flou": 0.006},
+    "croissant": {"pleins": [ancrer(rond(x, 0.41, 0.070)) for x in CENTRES],
+                  "vides": [ancrer(rond(x + 0.018, 0.41, 0.056)) for x in CENTRES], "flou": 0.004},
+    "etoile": {"pleins": [ancrer(etoile(x + 0.022, 0.41, 0.042)) for x in CENTRES], "flou": 0.004},
 
-    return adoucir(masque, forme["flou"] * taille)
+    "halo": {"lignes": LIGNES, "epaisseur": 0.07, "flou": 0.10},
+    "neon": {"lignes": LIGNES, "epaisseur": 0.018, "flou": 0.006,
+             "pleins": [ancrer(rond(x * cote, y, 0.024)) for x, y in BOUTS for cote in (1, -1)]},
+})
 
 LOOKS_PERSONNAGES = {
-    "Super-héros": {"masque_heros": ("#A30F1E", 0.90), "contour_heros": ("#F2B632", 0.90)},
-    "Camouflage": {"camo_base": ("#7A7A48", 0.80), "camo_vert": ("#34502C", 0.90),
-                   "camo_brun": ("#2A221A", 0.90)},
-    "Sportif": {"bandes_sport": ("#0E0E10", 0.92)},
-    "Tunisie": {"drapeau": ("#E70013", 0.90), "disque": ("#FFFFFF", 0.95),
+    "Super-héros": {"masque": ("#A30F1E", 0.92), "bordure": ("#E8B23A", 0.95)},
+    "Camouflage": {"camo_base": ("#8A8458", 0.85), "camo_vert": ("#3E5631", 0.90),
+                   "camo_brun": ("#2E261D", 0.90)},
+    "Sportif": {"traits": ("#101012", 0.92)},
+    "Tunisie": {"drapeau": ("#E70013", 0.92), "disque": ("#FFFFFF", 0.95),
                 "croissant": ("#E70013", 0.95), "etoile": ("#E70013", 0.95)},
-    "Cyber": {"halo": ("#00B4FF", 0.55), "neon": ("#C8FBFF", 0.95)},
+    "Cyber": {"halo": ("#00A8FF", 0.60), "neon": ("#D8FCFF", 0.95)},
 }
 
 LOOKS = {**LOOKS_PERSONNAGES, **LOOKS}  # les personnages d'abord

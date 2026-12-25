@@ -27,7 +27,11 @@ reseau = ort.InferenceSession(MODELE_CNN, providers=PROCESSEURS)
 # Numéros des classes utiles (le modèle en connaît 19)
 CLASSES_LEVRES = [12, 13]
 
-CLASSE_CHEVEUX = 17
+CLASSE_LUNETTES = 6
+
+CLASSES_DEVANT = [0, 16, 17, 18]  # décor, vêtement, cheveux, chapeau ou voile
+
+GPU = "CUDA" in reseau.get_providers()[0]
 
 
 def segmenter(image, points):
@@ -54,8 +58,19 @@ def segmenter(image, points):
     return resultat
 
 
-def proteger_cheveux(original, maquille, classes, points):
-    """Remet les pixels d'origine partout où le CNN a vu des cheveux."""
-    cheveux = (classes == CLASSE_CHEVEUX).astype(np.float32)
-    cheveux = adoucir(cheveux, 0.02 * taille_visage(points))[:, :, None]
-    return (cheveux * original + (1 - cheveux) * maquille).astype(np.uint8)
+def proteger(original, maquille, points, classes=None):
+    """Remet les pixels d'origine partout où un objet passe devant la peau."""
+    if classes is None:  # segmentation pas encore calculée
+        classes = segmenter(original, points)
+    devant = np.isin(classes, CLASSES_DEVANT)
+
+    # Lunettes : on garde le maquillage derrière les verres, mais pas sur la monture.
+    # La monture est la partie nettement plus sombre que la peau.
+    gris = cv2.cvtColor(original, cv2.COLOR_RGB2GRAY)
+    lunettes = classes == CLASSE_LUNETTES
+    peau = classes == 1
+    if lunettes.any() and peau.any():
+        devant |= lunettes & (gris < 0.6 * np.median(gris[peau]))
+
+    masque = adoucir(devant.astype(np.float32), 0.02 * taille_visage(points))[:, :, None]
+    return (masque * original + (1 - masque) * maquille).astype(np.uint8)
