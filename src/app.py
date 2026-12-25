@@ -5,10 +5,9 @@ import cv2
 import gradio as gr
 
 from detection import URL_MODELE, detecter_points, detecteur_image
-from maquillage import (FARD_DROIT, FARD_GAUCHE, FORCE_LUMINOSITE, FORMES, JOUES, LEVRES_EXTERIEUR,
-                        LEVRES_INTERIEUR, LOOKS, PAUPIERE_DROITE, PAUPIERE_GAUCHE, VISAGE,
-                        conseiller_teinte, maquiller, zoom_visage)
-from segmentation import proteger_cheveux, segmenter
+from maquillage import (FORCE_LUMINOSITE, FORMES, LOOKS, TRIANGLES, aire, conseiller_teinte,
+                        dessiner_points, longueur, maquiller, modele, zoom_visage)
+from segmentation import GPU, proteger, segmenter
 from suivi import maquiller_video
 
 
@@ -23,7 +22,7 @@ def choisir_look(evenement: gr.SelectData):
     return list(LOOKS)[evenement.index]
 
 
-def traiter_image(image, nom, force, proteger):
+def traiter_image(image, nom, force, avec_cnn, montrer_points):
     """Onglet Photo : renvoie (avant, après) et un conseil de teinte."""
     if image is None:  # pas encore de photo
         return None, ""
@@ -33,16 +32,20 @@ def traiter_image(image, nom, force, proteger):
         return (image, image), ""
 
     resultat = maquiller(image, points, preparer_look(nom, force))
-    if proteger:
-        resultat = proteger_cheveux(image, resultat, segmenter(image, points), points)
+    if avec_cnn:
+        resultat = proteger(image, resultat, points)
+    if montrer_points:
+        resultat = dessiner_points(resultat, points)
     return (image, resultat), conseiller_teinte(image, points)
 
 
-def traiter_video(chemin, nom, force):
+def traiter_video(chemin, nom, force, avec_cnn, montrer_points):
     """Onglet Vidéo : renvoie la vidéo maquillée et les mesures du suivi."""
     if chemin is None:
         raise gr.Error("Ajoutez d'abord une vidéo.")
-    sortie, stats = maquiller_video(chemin, preparer_look(nom, force))
+    sortie, stats = maquiller_video(chemin, preparer_look(nom, force),
+                                    retouche=proteger if avec_cnn else None,
+                                    montrer_points=montrer_points)
     return sortie, (f"{stats['images']} images · visage suivi dans {stats['visages (%)']:.0f} % "
                     f"des images · {stats['images/seconde']:.0f} images/seconde")
 
@@ -76,6 +79,7 @@ CSS = """
 #galerie {background: transparent; border: 0 !important; box-shadow: none;}
 #galerie .caption-label {left: 0; right: 0; bottom: 0; max-width: none; border: none;
     border-radius: 0; text-align: center; color: white; background: rgba(0, 0, 0, 0.55);}
+.reglages {align-items: center;}
 .direct {text-align: center;}
 .direct video {position: absolute; width: 1px; height: 1px; opacity: 0;}
 .direct canvas {display: block; margin: auto; width: 100%; max-width: 640px;
@@ -96,21 +100,13 @@ footer {display: none !important;}
 
 
 def creer_vignette(nom):
-    """Montre un look sur l'image de test, sans peindre les cheveux."""
+    """Montre un look sur l'image de test."""
     image = maquiller(image_test, points_test, LOOKS[nom])
-    image = proteger_cheveux(image_test, image, classes_test, points_test)
+    image = proteger(image_test, image, points_test, classes_test)
     return zoom_visage(image, points_test, marge=10), nom
 
 
 VIGNETTES = [creer_vignette(nom) for nom in LOOKS]
-
-# Les zones classiques (cellule 4.2), décrites comme les personnages (cellule 4.5)
-FORMES_CLASSIQUES = {
-    "levres": {"pleins": [LEVRES_EXTERIEUR], "vides": [LEVRES_INTERIEUR], "flou": 0.02},
-    "fard": {"pleins": [FARD_DROIT, FARD_GAUCHE], "flou": 0.08},
-    "liner": {"lignes": [PAUPIERE_DROITE, PAUPIERE_GAUCHE], "epaisseur": 0.025, "flou": 0.008},
-    "blush": {"ronds": [[joue, 0.16, 0.16] for joue in JOUES], "flou": 0.20},
-}
 
 HTML_CAMERA = """
 <div class="direct">
@@ -122,17 +118,20 @@ HTML_CAMERA = """
 """
 
 # Le navigateur ne comprend pas Python : le direct est donc écrit en JavaScript.
-# Il reprend les mêmes étapes : points (3.2), filtre (5.1), masques (4.2), couleur (4.3).
+# Il reprend les mêmes étapes : points (3.2), filtre (5.1), masques (4.3), couleur (4.4).
 JS_CAMERA = """
-const {FORMES, LOOKS, FORCE_LUMINOSITE, VISAGE, MODELE} = DONNEES;
+const {FORMES, LOOKS, FORCE_LUMINOSITE, TRIANGLES, MODELE} = DONNEES;
 const MEDIAPIPE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 
 const video = element.querySelector('video');    // image brute, invisible
 const toile = element.querySelector('canvas');   // image maquillée, visible
 const bouton = element.querySelector('button');
 const infos = element.querySelector('p');
-const dessin = toile.getContext('2d', {willReadFrequently: true});
-const pochoir = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+const dessin = toile.getContext('2d');
+// Images de travail, gardées sur le GPU : masque, surface visible, visage gris, peinture
+const [pochoir, peau, gris, peinture] =
+  [1, 2, 3, 4].map(() => document.createElement('canvas').getContext('2d'));
+const mini = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
 
 let detecteur = null, processeur = '', actif = false, derniereImage = -1;
 let filtre = null;                               // mémoire du filtre One Euro
@@ -160,7 +159,8 @@ function charger() {
 charger().catch(() => {});                       // on commence avant le clic
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const tailleVisage = points => distance(points[33], points[263]);
+const tailleVisage = points =>
+  Math.max(distance(points[33], points[263]), distance(points[10], points[152]) / 2);
 
 // Étape 2 : stabiliser les points (filtre One Euro)
 function filtrer(points, temps) {
@@ -184,87 +184,155 @@ function filtrer(points, temps) {
   return lisses;
 }
 
-// Étape 3 : dessiner le masque d'une zone (x0, y0 = coin du visage)
-function creerMasque(forme, points, x0, y0, largeur, hauteur) {
-  const taille = tailleVisage(points);
-  // Axes du visage : les dessins tournent avec la tête
-  const ax = points[263][0] - points[33][0], ay = points[263][1] - points[33][1];
-  const placer = (i, x, y) => [points[i][0] - x0 + x * ax - y * ay, points[i][1] - y0 + x * ay + y * ax];
+// Étape 3 : trouver ce qui est visible, puis dessiner le masque d'une zone
+function analyserPose(points) {
+  const visibles = new Set(), surface = new Path2D();
+  for (const [i, j, k] of TRIANGLES) {
+    const a = points[i], b = points[j], c = points[k];
+    // Aire signée : négative si le triangle est vu de dos
+    if ((c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0]) <= 0) continue;
+    visibles.add(i).add(j).add(k);
+    surface.moveTo(...a);
+    surface.lineTo(...b);
+    surface.lineTo(...c);
+  }
+  return {visibles, surface};
+}
 
-  const tracer = indices => {
-    pochoir.beginPath();
-    for (const i of indices) pochoir.lineTo(...placer(i, 0, 0));
-  };
-  const rond = (i, decalage, rx, ry) => {
-    pochoir.beginPath();
-    pochoir.ellipse(...placer(i, decalage, 0), rx * taille, ry * taille, Math.atan2(ay, ax), 0, 7);
-    pochoir.fill();
-  };
-  pochoir.canvas.width = largeur;                // change la taille et efface tout
-  pochoir.canvas.height = hauteur;
-  pochoir.filter = `blur(${0.3 * forme.flou * taille + 0.5}px)`;
+// Position d'un dessin : moyenne pondérée de 3 points du visage pour chaque sommet
+function placer(ancrage, points, visibles) {
+  const sommets = [];
+  ancrage.numeros.forEach((n, s) => {
+    if (!n.every(i => visibles.has(i))) return;  // partie cachée
+    const w = ancrage.poids[s];
+    sommets.push([0, 1].map(k => w[0] * points[n[0]][k] + w[1] * points[n[1]][k] + w[2] * points[n[2]][k]));
+  });
+  return sommets;
+}
+
+function aire(p) {
+  let somme = 0;
+  p.forEach((a, i) => { const b = p[(i + 1) % p.length]; somme += a[0] * b[1] - b[0] * a[1]; });
+  return Math.abs(somme) / 2;
+}
+const longueur = p => p.slice(1).reduce((somme, b, i) => somme + distance(p[i], b), 0);
+const opacite = (mesure, reference) => Math.min(Math.max((mesure / reference - 0.15) / 0.25, 0), 1);
+
+function tracer(ctx, sommets) {
+  ctx.beginPath();
+  for (const sommet of sommets) ctx.lineTo(...sommet);
+}
+
+// Dessine le masque d'une zone dans « pochoir » et renvoie les sommets visibles
+function creerMasque(forme, points, visibles, cadre) {
+  const taille = tailleVisage(points), sommets = [];
+  preparer(pochoir, cadre);
+  pochoir.filter = `blur(${0.3 * forme.flou * taille + 0.3}px)`;
   pochoir.lineCap = pochoir.lineJoin = 'round';
   pochoir.lineWidth = Math.max((forme.epaisseur || 0) * taille, 1);
 
-  for (const indices of forme.pleins || []) { tracer(indices); pochoir.fill(); }
-  for (const [i, sommets] of forme.dessins || []) {
-    pochoir.beginPath();
-    for (const [x, y] of sommets) pochoir.lineTo(...placer(i, x, y));
+  for (const ancrage of forme.pleins || []) {
+    const contour = placer(ancrage, points, visibles);
+    pochoir.globalAlpha = opacite(aire(contour), ancrage.aire * taille ** 2);
+    tracer(pochoir, contour);
+    pochoir.fill();
+    sommets.push(...contour);
+  }
+  for (const ancrage of forme.lignes || []) {
+    const ligne = placer(ancrage, points, visibles);
+    pochoir.globalAlpha = opacite(longueur(ligne), ancrage.longueur * taille);
+    tracer(pochoir, ligne);
+    pochoir.stroke();
+    sommets.push(...ligne);
+  }
+  pochoir.globalAlpha = 1;
+  pochoir.globalCompositeOperation = 'destination-out';  // gomme : dents, yeux, croissant
+  for (const ancrage of forme.vides || []) {
+    tracer(pochoir, placer(ancrage, points, visibles));
     pochoir.fill();
   }
-  for (const indices of forme.lignes || []) { tracer(indices); pochoir.stroke(); }
-  for (const [i, rx, ry] of forme.ronds || []) rond(i, 0, rx, ry);
-
+  pochoir.filter = 'none';
   pochoir.globalCompositeOperation = 'destination-in';   // rien ne dépasse du visage
-  tracer(forme.limite || VISAGE);
-  pochoir.fill();
-  pochoir.globalCompositeOperation = 'destination-out';  // gomme : dents, yeux, croissant
-  for (const indices of forme.vides || []) { tracer(indices); pochoir.fill(); }
-  for (const [i, decalage, rayon] of forme.ronds_vides || []) rond(i, decalage, rayon, rayon);
-  return pochoir.getImageData(0, 0, largeur, hauteur).data;
+  pochoir.drawImage(peau.canvas, cadre.x, cadre.y);
+  return sommets;
 }
 
-// Étape 4 : changer la couleur en gardant la texture de la peau
-const luminosite = (r, v, b) => 0.299 * r + 0.587 * v + 0.114 * b;
+// Donne à une image de travail la taille du visage, et l'efface
+function preparer(ctx, {x, y, largeur, hauteur}) {
+  ctx.canvas.width = largeur;
+  ctx.canvas.height = hauteur;
+  ctx.translate(-x, -y);                         // mêmes coordonnées que l'image complète
+}
 
-function colorer(pixels, masque, couleur, intensite, forceLuminosite) {
+// Étape 4 : préparer la couleur, avec les ombres de la peau
+// peinture = luminosité de la peau × facteur (un facteur pour le rouge, le vert et le bleu)
+function peindre(couleur, moyenne, eclairage, force, {x, y, largeur, hauteur}) {
   const cible = [1, 3, 5].map(i => parseInt(couleur.slice(i, i + 2), 16));
-  const lumCible = luminosite(...cible);
+  const lumCible = 0.299 * cible[0] + 0.587 * cible[1] + 0.114 * cible[2];
+  const facteurs = cible.map(c => Math.max(
+    (1 - force) + eclairage * (force * lumCible + c - lumCible) / moyenne, 0));
+  const maxi = Math.min(Math.max(...facteurs, 1), 2);
 
-  let somme = 0, poids = 0;                      // luminosité moyenne de la zone
-  for (let i = 0; i < pixels.length; i += 4) {
-    if (!masque[i + 3]) continue;
-    somme += masque[i + 3] * luminosite(pixels[i], pixels[i + 1], pixels[i + 2]);
-    poids += masque[i + 3];
-  }
-  if (!poids) return;
-  const decalage = (lumCible - somme / poids) * forceLuminosite;
-
-  for (let i = 0; i < pixels.length; i += 4) {
-    if (!masque[i + 3]) continue;
-    const m = masque[i + 3] / 255 * intensite;
-    const lum = luminosite(pixels[i], pixels[i + 1], pixels[i + 2]);
-    for (let k = 0; k < 3; k++)
-      pixels[i + k] = lum + m * decalage + (1 - m) * (pixels[i + k] - lum) + m * (cible[k] - lumCible);
-  }
+  preparer(peinture, {x, y, largeur, hauteur});
+  peinture.drawImage(gris.canvas, x, y);
+  peinture.globalCompositeOperation = 'lighter';         // addition : éclaircit si facteur > 1
+  peinture.globalAlpha = maxi - 1;
+  peinture.drawImage(gris.canvas, x, y);
+  peinture.globalAlpha = 1;
+  peinture.globalCompositeOperation = 'multiply';        // multiplie par la couleur
+  peinture.fillStyle = `rgb(${facteurs.map(f => Math.min(255 * f / maxi, 255)).join(',')})`;
+  peinture.fillRect(x, y, largeur, hauteur);
+  peinture.globalCompositeOperation = 'destination-in';  // garde seulement la zone
+  peinture.drawImage(pochoir.canvas, x, y);
 }
 
 function maquiller(points) {
-  const marge = 0.2 * tailleVisage(points);
+  const marge = 0.1 * tailleVisage(points);
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-  const x0 = Math.max(Math.floor(Math.min(...xs) - marge), 0);
-  const y0 = Math.max(Math.floor(Math.min(...ys) - marge), 0);
-  const largeur = Math.min(Math.ceil(Math.max(...xs) + marge), toile.width) - x0;
-  const hauteur = Math.min(Math.ceil(Math.max(...ys) + marge), toile.height) - y0;
+  const x = Math.max(Math.floor(Math.min(...xs) - marge), 0);
+  const y = Math.max(Math.floor(Math.min(...ys) - marge), 0);
+  const largeur = Math.min(Math.ceil(Math.max(...xs) + marge), toile.width) - x;
+  const hauteur = Math.min(Math.ceil(Math.max(...ys) + marge), toile.height) - y;
   if (largeur < 1 || hauteur < 1) return;        // visage sorti de l'image
+  const cadre = {x, y, largeur, hauteur};
+  const {look, force, montrer} = window.reglages || {look: 'Super-héros', force: 1};
 
-  const {look, force} = window.reglages || {look: 'Super-héros', force: 1};
-  const visage = dessin.getImageData(x0, y0, largeur, hauteur);
+  const {visibles, surface} = analyserPose(points);
+  preparer(peau, cadre);
+  peau.fill(surface);
+  preparer(gris, cadre);
+  gris.drawImage(video, 0, 0);
+  gris.globalCompositeOperation = 'saturation';  // retire la couleur, garde la luminosité
+  gris.fillRect(x, y, largeur, hauteur);
+
+  // Luminosité lue sur une copie de 32 × 32 pixels : c'est bien plus rapide
+  mini.drawImage(gris.canvas, 0, 0, 32, 32);
+  const petits = mini.getImageData(0, 0, 32, 32).data;
+  const lire = (px, py) => {
+    const colonne = Math.min(Math.max(Math.floor(32 * (px - x) / largeur), 0), 31);
+    const ligne = Math.min(Math.max(Math.floor(32 * (py - y) / hauteur), 0), 31);
+    return petits[4 * (32 * ligne + colonne)];
+  };
+  const moyenner = sommets =>
+    Math.max(sommets.reduce((somme, s) => somme + lire(...s), 0) / Math.max(sommets.length, 1), 1);
+  const lumVisage = moyenner(points.filter((_, i) => visibles.has(i)));
+  const eclairage = Math.min(0.35 + 0.65 * lumVisage / 150, 1);
+
   for (const [zone, [couleur, intensite]] of Object.entries(LOOKS[look])) {
-    const masque = creerMasque(FORMES[zone], points, x0, y0, largeur, hauteur);
-    colorer(visage.data, masque, couleur, intensite * force, FORCE_LUMINOSITE[zone] ?? 1);
+    const sommets = creerMasque(FORMES[zone], points, visibles, cadre);
+    if (!sommets.length) continue;               // zone cachée
+    // Un voile sombre sous le dessin ne doit pas fausser la moyenne de la zone
+    const moyenne = Math.max(moyenner(sommets), 0.75 * lumVisage);
+    peindre(couleur, moyenne, eclairage, FORCE_LUMINOSITE[zone] ?? 1, cadre);
+    dessin.globalAlpha = intensite * force;
+    dessin.drawImage(peinture.canvas, x, y);
   }
-  dessin.putImageData(visage, x0, y0);
+  dessin.globalAlpha = 1;
+
+  if (montrer) {                                 // points suivis
+    dessin.fillStyle = '#00ff00';
+    for (const [px, py] of points) dessin.fillRect(px - 1, py - 1, 2, 2);
+  }
 }
 
 // Boucle : une exécution par image de la caméra
@@ -326,9 +394,20 @@ bouton.onclick = async () => {
 };
 """
 
+
+def decrire(ancrage):
+    """Écrit un dessin sous une forme lisible par JavaScript."""
+    numeros, poids = ancrage
+    dessin = modele(ancrage)
+    return {"numeros": numeros.tolist(), "poids": poids.round(4).tolist(),
+            "aire": aire(dessin), "longueur": longueur(dessin)}
+
+
 # Python transmet ses réglages à la page : les looks ne sont écrits qu'une seule fois
-DONNEES = {"FORMES": {**FORMES_CLASSIQUES, **FORMES}, "LOOKS": LOOKS,
-           "FORCE_LUMINOSITE": FORCE_LUMINOSITE, "VISAGE": VISAGE, "MODELE": URL_MODELE}
+FORMES_JS = {zone: {cle: [decrire(a) for a in valeur] if isinstance(valeur, list) else valeur
+                    for cle, valeur in forme.items()} for zone, forme in FORMES.items()}
+DONNEES = {"FORMES": FORMES_JS, "LOOKS": LOOKS, "FORCE_LUMINOSITE": FORCE_LUMINOSITE,
+           "TRIANGLES": TRIANGLES.tolist(), "MODELE": URL_MODELE}
 JS_CAMERA = JS_CAMERA.replace("DONNEES", json.dumps(DONNEES))
 
 with gr.Blocks(title="Virtual Makeup Assistant") as application:
@@ -341,7 +420,9 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
                          allow_preview=False, interactive=False, show_label=False,
                          buttons=[], elem_id="galerie")
     galerie.select(choisir_look, None, look)
-    force = gr.Slider(0, 1, value=1, step=0.05, label="Intensité")
+    with gr.Row(elem_classes=["paire", "reglages"]):
+        force = gr.Slider(0, 1, value=1, step=0.05, label="Intensité", scale=2)
+        montrer_points = gr.Checkbox(label="Afficher les points suivis", scale=1)
 
     with gr.Tab("Photo"):
         with gr.Row(elem_classes="paire"):
@@ -350,25 +431,30 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
                                          slider_position=5, format="jpeg",
                                          interactive=False)
         conseil = gr.Markdown(elem_classes="conseil")
-        proteger = gr.Checkbox(value=True, label="Protéger les cheveux (CNN)")
+        cnn_photo = gr.Checkbox(value=True, label="Protéger cheveux, voile et lunettes (CNN)")
         # Le résultat se met à jour tout seul à chaque changement
-        gr.on([image_entree.change, look.change, force.release, proteger.change], traiter_image,
-              [image_entree, look, force, proteger], [image_sortie, conseil])
+        gr.on([image_entree.change, look.change, force.release, cnn_photo.change,
+               montrer_points.change], traiter_image,
+              [image_entree, look, force, cnn_photo, montrer_points], [image_sortie, conseil])
 
     with gr.Tab("Vidéo"):
         with gr.Row(elem_classes="paire"):
             video_entree = gr.Video(label="Votre vidéo", height=420)
             video_sortie = gr.Video(label="Résultat", height=420, interactive=False)
+        # Sans GPU, le CNN est lent sur une vidéo : il est alors décoché au départ
+        cnn_video = gr.Checkbox(value=GPU, label="Protéger cheveux, voile et lunettes (CNN)")
         bouton_video = gr.Button("Maquiller la vidéo", variant="primary")
         mesures = gr.Markdown(elem_classes="conseil")
-        bouton_video.click(traiter_video, [video_entree, look, force], [video_sortie, mesures])
+        bouton_video.click(traiter_video, [video_entree, look, force, cnn_video, montrer_points],
+                           [video_sortie, mesures])
 
     # render_children : la caméra se prépare dès l'ouverture de la page
     with gr.Tab("Caméra en direct", render_children=True):
         gr.HTML(HTML_CAMERA, js_on_load=JS_CAMERA)
-        # Transmet le look et l'intensité à la page, sans passer par Python
-        gr.on([look.change, force.change], None, [look, force], None,
-              js="(look, force) => { window.reglages = {look, force}; }")
+        # Transmet les réglages à la page, sans passer par Python
+        gr.on([look.change, force.change, montrer_points.change], None,
+              [look, force, montrer_points], None,
+              js="(look, force, montrer) => { window.reglages = {look, force, montrer}; }")
 
 if __name__ == "__main__":
     application.launch(theme=THEME, css=CSS)

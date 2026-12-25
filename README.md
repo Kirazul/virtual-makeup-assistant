@@ -8,8 +8,10 @@ Projet semestriel n°4 · Sujet 5 : Landmark Tracking · 2026/2027
 ## Fonctionnalités
 
 - 6 looks : Super-héros, Camouflage, Sportif, Tunisie, Cyber, Soirée
-- Photo avec comparaison avant / après et protection des cheveux par un CNN
-- Vidéo maquillée, avec les mesures du suivi
+- Dessins accrochés à un visage 3D : ils suivent les joues quand la tête tourne
+- Photo avec comparaison avant / après
+- CNN qui protège les cheveux, le voile et la monture des lunettes
+- Vidéo maquillée, avec les mesures du suivi et l'affichage des 478 points
 - Caméra en direct
 - Conseil de teinte selon la clarté de la peau
 
@@ -40,7 +42,9 @@ Les modèles sont téléchargés au premier lancement. La caméra en direct est 
 | `src/suivi.py` | filtre One Euro et traitement des vidéos |
 | `src/segmentation.py` | CNN de segmentation (BiSeNet) |
 | `src/evaluation.py` | mesures |
+| `src/annoter.py` | tracé des lèvres à la main, pour l'évaluation |
 | `src/app.py` | interface Gradio |
+| `images/visage_3d.obj` | visage 3D moyen de MediaPipe |
 
 ## Résultats sur la vidéo de test synthétique
 
@@ -55,8 +59,27 @@ Valeurs en % de la distance entre les yeux. Plus petit = mieux.
 
 La vidéo est créée par `creer_video_test` avec un mouvement connu et une graine fixe.
 
+## Résultats sur nos vidéos
+
+| Mesure | Rimel (voile, bonne lumière) | Aziz (lunettes, faible lumière) |
+|---|---|---|
+| Images | 200 | 86 |
+| Visage suivi | 100 % | 100 % |
+| Saccades, image par image | 1,37 | 1,67 |
+| Saccades, mode vidéo | 0,89 | 1,32 |
+| **Saccades, One Euro** | **0,82** | **1,23** |
+| IoU des lèvres avec le CNN, de face | 0,85 | 0,89 |
+| IoU des lèvres avec le CNN, tête tournée | 0,72 | 0,80 |
+
+Les saccades sont en % de la taille du visage (plus petit = plus fluide). L'IoU mesure ici un accord entre deux modèles.
+
+**Confidentialité :** ces vidéos ont été filmées avec l'accord des deux personnes et ne sont pas publiées. Pour refaire ces mesures, placer deux vidéos `rimel.mp4` et `aziz.mp4` dans un dossier `donnees/`. Sans elles, le notebook utilise seulement la vidéo de test.
+
+**Annoter à la main :** `python src/annoter.py`, puis relancer `evaluation.py`.
+
 ## Modèles et données
 
 - [MediaPipe Face Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker) (Google)
+- [Visage 3D canonique](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/modules/face_geometry/data/canonical_face_model.obj) (MediaPipe, licence Apache 2.0)
 - [BiSeNet ResNet18](https://github.com/yakhyo/face-parsing) (dépôt sous licence MIT)
 - Image de test : [portrait généré par StyleGAN](https://commons.wikimedia.org/wiki/File:Woman_1.jpg), domaine public. Cette personne n'existe pas.
