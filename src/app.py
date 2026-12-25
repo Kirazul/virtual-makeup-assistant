@@ -3,6 +3,8 @@ import time
 
 import cv2
 import gradio as gr
+import numpy as np
+from fastapi import Request, Response
 
 from detection import detecter_points, detecteur_image
 from maquillage import LOOKS, conseiller_teinte, maquiller, zoom_visage
@@ -44,17 +46,35 @@ def traiter_video(chemin, nom, force):
     return sortie, (f"{stats['images']} images · visage suivi dans {stats['visages (%)']:.0f} % "
                     f"des images · {stats['images/seconde']:.0f} images/seconde")
 
+SUIVIS = {}  # un suivi par visiteur, pour ne pas mélanger deux visages
 
-def traiter_camera(image, nom, force, suivi):
-    """Onglet Caméra : traite une image du direct. « suivi » est gardé en mémoire."""
-    if image is None:
-        return None, suivi
-    if suivi is None:  # première image de cette personne
-        suivi = SuiviVisage()
-    points = suivi.suivre(image, int(time.time() * 1000))
+
+def maquiller_direct(octets, visiteur, nom, force):
+    """Caméra : reçoit une image JPEG, renvoie l'image maquillée en JPEG."""
+    image = cv2.imdecode(np.frombuffer(octets, np.uint8), cv2.IMREAD_COLOR)
+    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+    if visiteur not in SUIVIS:
+        if len(SUIVIS) >= 20:  # on libère la mémoire des anciens visiteurs
+            SUIVIS.clear()
+        SUIVIS[visiteur] = SuiviVisage()
+
+    points = SUIVIS[visiteur].suivre(image, int(time.time() * 1000))
     if points is not None:
         image = maquiller(image, points, preparer_look(nom, force))
-    return image, suivi
+
+    image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+
+
+def brancher_camera(serveur):
+    """Ajoute l'adresse /direct, appelée par la page pour chaque image de la caméra."""
+    @serveur.post("/direct")
+    async def direct(requete: Request):
+        p = requete.query_params
+        resultat = maquiller_direct(await requete.body(), p["visiteur"], p["look"],
+                                    float(p["force"]))
+        return Response(resultat, media_type="image/jpeg")
 
 
 # Portrait créé par une IA (StyleGAN), domaine public
@@ -86,6 +106,13 @@ CSS = """
 #galerie {background: transparent; border: 0 !important; box-shadow: none;}
 #galerie .caption-label {left: 0; right: 0; bottom: 0; max-width: none; border: none;
     border-radius: 0; text-align: center; color: white; background: rgba(0, 0, 0, 0.55);}
+.direct {text-align: center;}
+.direct video {position: absolute; width: 1px; height: 1px; opacity: 0;}
+.direct canvas {display: block; margin: auto; width: 100%; max-width: 640px; border-radius: 16px; background: #1c1917;
+    transform: scaleX(-1);}
+.direct button {display: block; margin: 16px auto 8px; padding: 12px 28px; border-radius: 999px;
+    background: #f43f5e; color: white; font-weight: 600; cursor: pointer;}
+.direct p {opacity: 0.7;}
 footer {display: none !important;}
 @media (max-width: 640px) {
     #galerie .grid-container {grid-template-columns: repeat(3, 1fr) !important;}
@@ -93,10 +120,6 @@ footer {display: none !important;}
     .paire {flex-direction: column;}
 }
 """
-
-
-# Petites images de caméra : le direct reste fluide même avec une connexion lente
-CAMERA = gr.WebcamOptions(mirror=True, constraints={"video": {"width": 480, "height": 360}})
 
 
 def creer_vignette(nom):
@@ -108,12 +131,86 @@ def creer_vignette(nom):
 
 VIGNETTES = [creer_vignette(nom) for nom in LOOKS]
 
+# La page web a besoin d'un peu de JavaScript : Python ne peut pas lire la caméra du visiteur
+HTML_CAMERA = """
+<div class="direct">
+  <video autoplay muted playsinline></video>
+  <canvas width="640" height="480"></canvas>
+  <button>Démarrer la caméra</button>
+  <p>Votre image est traitée en direct et n'est pas enregistrée.</p>
+</div>
+"""
+
+JS_CAMERA = """
+const video = element.querySelector('video');     // image brute, invisible
+const toile = element.querySelector('canvas');    // image maquillée, visible
+const bouton = element.querySelector('button');
+const infos = element.querySelector('p');
+const petite = document.createElement('canvas');  // image réduite envoyée au serveur
+const visiteur = Math.random().toString(36).slice(2);
+let minuteur = null, numero = 0, affiche = 0, enCours = 0, recues = 0, debutMesure = 0;
+
+async function envoyerImage() {
+  if (enCours >= 3 || !video.videoWidth) return;  // 3 images en route au maximum
+  const n = ++numero;
+  const depart = performance.now();
+  enCours++;
+  try {
+    petite.width = 400;
+    petite.height = Math.round(400 * video.videoHeight / video.videoWidth);
+    petite.getContext('2d').drawImage(video, 0, 0, petite.width, petite.height);
+    const photo = await new Promise(ok => petite.toBlob(ok, 'image/jpeg', 0.6));
+
+    const r = window.reglages || {look: 'Soirée', force: 1};
+    const adresse = `direct?visiteur=${visiteur}&look=${encodeURIComponent(r.look)}&force=${r.force}`;
+    const reponse = await fetch(adresse, {method: 'POST', body: photo});
+    const image = await createImageBitmap(await reponse.blob());
+
+    if (minuteur && n > affiche) {  // on ignore une image arrivée en retard
+      affiche = n;
+      recues++;
+      toile.width = image.width;
+      toile.height = image.height;
+      toile.getContext('2d').drawImage(image, 0, 0);
+      const fps = 1000 * recues / (performance.now() - debutMesure);
+      infos.textContent = `${fps.toFixed(0)} images/seconde · délai ${(performance.now() - depart).toFixed(0)} ms`;
+      if (recues >= 30) { recues = 0; debutMesure = performance.now(); }
+    }
+  } catch (erreur) {
+    infos.textContent = 'Connexion interrompue, nouvel essai...';
+  } finally {
+    enCours--;
+  }
+}
+
+bouton.onclick = async () => {
+  if (minuteur) {  // arrêter
+    clearInterval(minuteur);
+    minuteur = null;
+    video.srcObject.getTracks().forEach(piste => piste.stop());
+    bouton.textContent = 'Démarrer la caméra';
+    return;
+  }
+  try {
+    video.srcObject = await navigator.mediaDevices.getUserMedia({video: {width: 640, height: 480}});
+  } catch (erreur) {
+    infos.textContent = 'Caméra refusée. Autorisez-la dans votre navigateur, puis réessayez.';
+    return;
+  }
+  await video.play();
+  bouton.textContent = 'Arrêter la caméra';
+  recues = 0;
+  debutMesure = performance.now();
+  minuteur = setInterval(envoyerImage, 40);  // au plus 25 images par seconde
+};
+"""
+
 with gr.Blocks(title="Virtual Makeup Assistant") as application:
     gr.Markdown("# Quel look voulez-vous essayer ?\n"
                 "Choisissez un style, puis ajoutez une photo, une vidéo ou activez la caméra.",
                 elem_classes="titre")
 
-    look = gr.State("Soirée")  # look choisi, propre à chaque visiteur
+    look = gr.Textbox("Soirée", visible=False)  # look choisi, propre à chaque visiteur
     galerie = gr.Gallery(VIGNETTES, columns=6, height="auto", selected_index=1,
                          allow_preview=False, interactive=False, show_label=False,
                          buttons=[], elem_id="galerie")
@@ -141,14 +238,12 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
         bouton_video.click(traiter_video, [video_entree, look, force], [video_sortie, mesures])
 
     with gr.Tab("Caméra en direct"):
-        memoire = gr.State(None)  # un suivi différent pour chaque visiteur
-        with gr.Row(elem_classes="paire"):
-            camera = gr.Image(label="Caméra", sources=["webcam"], streaming=True, height=420,
-                              webcam_options=CAMERA)
-            direct = gr.Image(label="Résultat en direct", height=420, format="jpeg",
-                              interactive=False)
-        camera.stream(traiter_camera, [camera, look, force, memoire], [direct, memoire],
-                      stream_every=0.04, show_progress="hidden")
+        gr.HTML(HTML_CAMERA, js_on_load=JS_CAMERA)
+        # Transmet le look et l'intensité à la page, sans passer par Python
+        gr.on([look.change, force.change], None, [look, force], None,
+              js="(look, force) => { window.reglages = {look, force}; }")
 
 if __name__ == "__main__":
-    application.launch(theme=THEME, css=CSS)
+    serveur, _, _ = application.launch(theme=THEME, css=CSS, prevent_thread_lock=True)
+    brancher_camera(serveur)
+    application.block_thread()
