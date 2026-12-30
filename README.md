@@ -2,7 +2,7 @@
 
 Maquillage virtuel sur photo, vidéo ou caméra, stabilisé par le suivi de 478 points du visage.
 
-**Binôme :** Mohamed Aziz Mansour et Rimel Zouari · **Enseignante :** Dr.Ing Rihab Laajili
+**Binôme :** Mohamed Aziz Mansour & Rimel Zouari · **Enseignante :** Dr.Ing Rihab Laajili
 Projet semestriel n°4 · Sujet 5 : Landmark Tracking · 2026/2027
 
 ## Fonctionnalités
