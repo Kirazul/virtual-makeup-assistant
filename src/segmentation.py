@@ -1,25 +1,23 @@
 """Segmentation du visage par un CNN pré-entraîné (BiSeNet)."""
-import os
 import shutil
-import urllib.request
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
 from maquillage import adoucir, taille_visage
+from telechargement import telecharger
 
 MODELE_CNN = "face_parsing.onnx"
 
 URL_CNN = ("https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18.onnx")
 
-if not os.path.exists(MODELE_CNN):
-    urllib.request.urlretrieve(URL_CNN, MODELE_CNN)
+telecharger(URL_CNN, MODELE_CNN)
 
 # Le GPU si la machine en a un (nvidia-smi est l'outil de NVIDIA), sinon le processeur
 PROCESSEURS = ["CPUExecutionProvider"]
 
-if shutil.which("nvidia-smi"):
+if shutil.which("nvidia-smi") and "CUDAExecutionProvider" in ort.get_available_providers():
     PROCESSEURS.insert(0, "CUDAExecutionProvider")
 
 reseau = ort.InferenceSession(MODELE_CNN, providers=PROCESSEURS)

@@ -457,4 +457,4 @@ with gr.Blocks(title="Virtual Makeup Assistant") as application:
               js="(look, force, montrer) => { window.reglages = {look, force, montrer}; }")
 
 if __name__ == "__main__":
-    application.launch(theme=THEME, css=CSS)
+    application.launch(theme=THEME, css=CSS, inbrowser=True)  # ouvre le navigateur

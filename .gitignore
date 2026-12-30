@@ -8,3 +8,5 @@ Cahier_des_charges*.pdf
 donnees/
 src/visage_3d.obj
 livrables/
+.venv/
+*.partiel

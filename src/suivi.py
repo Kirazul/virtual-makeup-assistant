@@ -1,14 +1,19 @@
 """Stabilisation des points et traitement des vidéos."""
+import shutil
 import subprocess
 import time
 
 import cv2
+import imageio_ffmpeg
 import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import vision
 
 from detection import creer_detecteur, extraire_points
 from maquillage import dessiner_points, maquiller, taille_visage
+
+# FFmpeg de l'ordinateur, sinon celui installé avec imageio-ffmpeg
+FFMPEG = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
 
 class FiltreOneEuro:
@@ -127,7 +132,7 @@ def maquiller_video(chemin, reglages, sortie="resultat.mp4", retouche=None,
     duree = time.time() - debut
 
     # Conversion en H.264, le format lu par les navigateurs
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "temporaire.mp4",
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", "temporaire.mp4",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", sortie], check=True)
     return sortie, {"images": total, "visages (%)": 100 * visages / total,
                     "images/seconde": total / duree}

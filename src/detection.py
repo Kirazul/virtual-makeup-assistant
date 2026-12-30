@@ -1,16 +1,14 @@
 """Détection des 478 points du visage avec MediaPipe."""
-import os
-import urllib.request
-
 import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 
+from telechargement import telecharger
+
 MODELE_VISAGE = "face_landmarker.task"
 URL_MODELE = ("https://storage.googleapis.com/mediapipe-models/face_landmarker/"
               "face_landmarker/float16/1/face_landmarker.task")
-if not os.path.exists(MODELE_VISAGE):
-    urllib.request.urlretrieve(URL_MODELE, MODELE_VISAGE)
+telecharger(URL_MODELE, MODELE_VISAGE)
 
 
 def creer_detecteur(mode):

@@ -1,9 +1,8 @@
 """Zones du visage, masques, couleurs et looks."""
-import os
-import urllib.request
-
 import cv2
 import numpy as np
+
+from telechargement import telecharger
 
 URL_PROJET = "https://raw.githubusercontent.com/Kirazul/virtual-makeup-assistant/main/"
 
@@ -58,8 +57,7 @@ def taille_visage(points):
 # Visage 3D moyen fourni par MediaPipe : 468 sommets reliés par 898 triangles
 VISAGE_3D = "visage_3d.obj"
 
-if not os.path.exists(VISAGE_3D):
-    urllib.request.urlretrieve(URL_PROJET + "images/visage_3d.obj", VISAGE_3D)
+telecharger(URL_PROJET + "images/visage_3d.obj", VISAGE_3D)
 
 
 def lire_visage_3d(chemin):

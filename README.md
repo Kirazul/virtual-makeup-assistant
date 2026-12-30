@@ -17,11 +17,13 @@ Projet semestriel n°4 · Sujet 5 : Landmark Tracking · 2026/2027
 
 ## Lancer le projet
 
-**Sur Kaggle (recommandé) :** importer `Virtual_Makeup_Assistant.ipynb`, puis dans *Settings* activer *Internet* et choisir *Accelerator → GPU T4*. Cliquer sur *Run All* : la dernière cellule affiche le lien public.
+**Sur Kaggle (recommandé) :** importer `Virtual_Makeup_Assistant.ipynb`, puis dans *Settings* activer *Internet* et choisir *Accelerator → GPU T4*. Cliquer sur *Run All* : la dernière cellule de code affiche le lien public. Utiliser *Run All* dans l'éditeur : avec *Save Version*, le lien se ferme dès la fin de l'exécution.
 
 **Dans Colab :** ouvrir le même notebook, puis *Exécution → Tout exécuter*.
 
-**Sur un ordinateur** (Python 3.11 ou plus récent, et [FFmpeg](https://ffmpeg.org) installé) :
+**Sous Windows, en local :** double-cliquer sur `Lancer_application.bat`. Le premier lancement installe les bibliothèques (Python 3.11 ou 3.12 nécessaire), les suivants ouvrent directement l'interface dans le navigateur.
+
+**À la main** (Python 3.11 ou 3.12) :
 
 ```bash
 pip install -r requirements.txt
@@ -37,6 +39,8 @@ Les modèles sont téléchargés au premier lancement. La caméra en direct est 
 | Fichier | Rôle |
 |---|---|
 | `Virtual_Makeup_Assistant.ipynb` | projet complet, expliqué étape par étape |
+| `Lancer_application.bat` | lance l'interface sous Windows |
+| `src/telechargement.py` | téléchargement des modèles |
 | `src/detection.py` | détection des points (MediaPipe) |
 | `src/maquillage.py` | zones, masques, couleurs et looks |
 | `src/suivi.py` | filtre One Euro et traitement des vidéos |
