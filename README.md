@@ -83,3 +83,21 @@ Les saccades sont en % de la taille du visage (plus petit = plus fluide). L'IoU 
 - [Visage 3D canonique](https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/modules/face_geometry/data/canonical_face_model.obj) (MediaPipe, licence Apache 2.0)
 - [BiSeNet ResNet18](https://github.com/yakhyo/face-parsing) (dépôt sous licence MIT)
 - Image de test : [portrait généré par StyleGAN](https://commons.wikimedia.org/wiki/File:Woman_1.jpg), domaine public. Cette personne n'existe pas.
+
+## Contributions du binôme
+
+Chaque partie du projet a été réalisée par l'un des deux membres. Les deux membres maîtrisent cependant l'ensemble du projet.
+
+| Tâche | Réalisée par |
+|---|---|
+| Étude des solutions existantes et choix des modèles | Rimel Zouari |
+| Détection des 478 points du visage (`detection.py`) | Mohamed Aziz Mansour |
+| Stabilisation temporelle, filtre One Euro (`suivi.py`) | Mohamed Aziz Mansour |
+| Masques, couleurs et personnages (`maquillage.py`) | Rimel Zouari |
+| Segmentation par CNN et protection des zones (`segmentation.py`) | Rimel Zouari |
+| Interface et caméra en direct (`app.py`) | Mohamed Aziz Mansour |
+| Tournage des vidéos et annotation des lèvres (`annoter.py`) | Rimel Zouari |
+| Évaluation quantitative et analyse des erreurs (`evaluation.py`) | Rimel Zouari |
+| Notebook, README et dépôt GitHub | Mohamed Aziz Mansour |
+| Documentation technique et présentation | Rimel Zouari |
+| Vidéo de démonstration et préparation de la soutenance | Mohamed Aziz Mansour |
